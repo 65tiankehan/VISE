@@ -5914,3 +5914,7 @@
         {"Active", "运行中"},
         {"Standby", "待命"},
         {"Error", "错误"},
+        {"Pause menu Quit Game row ON", "暂停菜单“退出游戏”选项已开启"},
+        {"Pause menu Quit Game row OFF", "暂停菜单“退出游戏”选项已关闭"},
+        {"Quit Game: select it again within 5 seconds to confirm", "退出游戏：请在 5 秒内再次选择以确认"},
+        {"Quitting game...", "正在退出游戏..."},
