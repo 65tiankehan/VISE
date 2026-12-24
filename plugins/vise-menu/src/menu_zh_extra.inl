@@ -5918,3 +5918,5 @@
         {"Pause menu Quit Game row OFF", "暂停菜单“退出游戏”选项已关闭"},
         {"Quit Game: select it again within 5 seconds to confirm", "退出游戏：请在 5 秒内再次选择以确认"},
         {"Quitting game...", "正在退出游戏..."},
+        {"Game pause unavailable", "游戏暂停不可用"},
+        {"Could not resume game yet. Retrying.", "暂无法恢复游戏，正在重试。"},
