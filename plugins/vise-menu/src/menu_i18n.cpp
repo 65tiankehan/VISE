@@ -1110,7 +1110,8 @@ std::string zh_menu_fields(std::string_view key) {
             return std::string(action)+tr(tag)+"的现金。允许输入美元符号和逗号，钱包上限为 100 万美元。";
         }
     }
-    if (auto x=between("Active: ", ""); !x.empty()) {
+    if (auto x=between("Active: ", ""); !x.empty() &&
+        (x.find(" | Partner: ") != V::npos || x.find(" | Lock: ") != V::npos || x.find(" (TID ") != V::npos)) {
         std::string v(x);
         replace(v," | Partner: "," · 同伴：");
         replace(v," | Lock: "," · 锁定：");
@@ -1139,7 +1140,12 @@ std::string zh_menu_fields(std::string_view key) {
         {"Invalid vehicle model: ", "载具模型无效："},
         {"Cloning ", "正在复制："},
         {"Loading prop set: ", "正在加载物体方案："},
+        {"Loading terrain for ", "正在加载地面："},
+        {"Loading prop ", "正在加载物体："},
+        {"Loading ped model ", "正在加载角色模型："},
         {"Loading ", "正在加载："},
+        {"Spawning bodyguard: ", "正在生成保镖："},
+        {"Spawning NPC: ", "正在生成 NPC："},
         {"Spawning ", "正在生成："},
         {"Weapon not loaded in build: ", "此版本未载入该装备："},
         {"Acquiring ", "正在获取："},
@@ -1147,12 +1153,14 @@ std::string zh_menu_fields(std::string_view key) {
         {"Inventory did not confirm ", "物品栏未确认："},
         {"Refilled ammo for ", "已补充弹药："},
         {"Atmosphere: ", "环境预设："},
-        {"Loading terrain for ", "正在加载地面："},
         {"Saved bookmark: ", "已保存书签："},
         {"Saved spot: ", "已保存地点："},
         {"Already playing as ", "当前已是："},
         {"Switched protagonist to ", "已切换主角："},
         {"Loaded preset: ", "已加载预设："},
+        {"Applied preset: ", "已应用预设："},
+        {"Preset rejected on this vehicle: ", "当前载具不接受此预设："},
+        {"No runtime presets returned for ", "未找到该载具的运行时预设："},
         {"Cash Bucket: ", "资金账户："},
         {"Transfer Amount: ", "转账金额："},
         {"Transfer refused: ", "转账被拒绝："},
@@ -1179,8 +1187,8 @@ std::string zh_menu_fields(std::string_view key) {
         {"Time: ", "时间："},
         {"Missing: ", "缺少："},
         {"Examples available: ", "可用示例："},
-        {"Saved loadout: ", "已保存配置："},
         {"Saved loadout (disk write failed): ", "配置已暂存，但写入磁盘失败："},
+        {"Saved loadout: ", "已保存配置："},
         {"Deleted loadout: ", "已删除配置："},
         {"Noclip Hotkey: ", "穿墙飞行快捷键："},
         {"Freecam Hotkey: ", "自由镜头快捷键："},
@@ -1188,13 +1196,18 @@ std::string zh_menu_fields(std::string_view key) {
         {"Heal & Repair Hotkey: ", "治疗和修复快捷键："},
         {"First-Person Hotkey: ", "第一人称快捷键："},
         {"Object model not valid in build: ", "当前版本中的物体模型无效："},
-        {"Loading prop ", "正在加载物体："},
         {"Teleported to ", "已传送至："},
         {"Ground snap failed for ", "物体贴地失败："},
         {"Invalid or unshipped ped model: ", "模型无效或未发布："},
-        {"Loading ped model ", "正在加载角色模型："},
         {"Model is not a valid ped: ", "不是有效的角色模型："},
-        {"Spawning bodyguard: ", "正在生成保镖："},
+        {"NPC spawn timed out: ", "NPC 生成超时："},
+        {"Engine refused NPC spawn: ", "引擎拒绝生成 NPC："},
+        {"NPC spawn failed: ", "NPC 生成失败："},
+        {"NPC outfit removal failed: ", "NPC 服装移除失败："},
+        {"NPC outfit stripped: ", "已移除 NPC 服装："},
+        {"NPC outfit removal queued: ", "已排队移除 NPC 服装："},
+        {"NPC outfit request not armed: ", "NPC 服装移除请求未就绪："},
+        {"No matching outfit items found: ", "未找到匹配的服装物品："},
         {"Deleted NPC: ", "已删除 NPC："},
         {"Select another style to replace: ", "请选择其他款式进行替换："},
         {"Unequipped: ", "已卸下："},
@@ -1217,9 +1230,15 @@ std::string zh_menu_fields(std::string_view key) {
         {"Nothing worn in slot: ", "该部位目前未穿戴物品："},
         {"Facial mood: ", "面部表情："},
         {"Anim dict not found in 1.0.2.1: ", "当前版本找不到动画字典："},
+        {"Anim dict not found: ", "未找到动画字典："},
+        {"Streaming NPC anim dict ", "正在加载 NPC 动画字典："},
         {"Streaming anim dict ", "正在加载动画字典："},
+        {"Playing NPC anim: ", "正在播放 NPC 动画："},
         {"Playing anim: ", "正在播放动画："},
+        {"Timed out loading NPC anim dict ", "加载 NPC 动画字典超时："},
         {"Timed out loading anim dict ", "加载动画字典超时："},
+        {"NPC anim did not start: ", "NPC 动画未能播放："},
+        {"NPC Anim: ", "NPC 动画："},
         {"Anim Dict set: ", "动画字典已设为："},
         {"Anim Clip set: ", "动画片段已设为："},
         {"Anim: ", "动画："},
@@ -1244,6 +1263,89 @@ std::string zh_menu_fields(std::string_view key) {
     if (auto x=between("Law exemption for ", " min");num(x)) return "执法豁免时长："+std::string(x)+" 分钟";
     if (auto x=between("Inventory rejected "," (slots full?)");!x.empty())
         return "物品栏拒绝接收："+tr(x)+"（槽位可能已满）";
+    if (auto x=between("Spawning NPC: ", "..."); !x.empty())
+        return "正在生成 NPC：" + tr(x) + "...";
+    if (auto x=between("Spawned NPC: ", ")"); !x.empty()) {
+        if (const auto pos = x.rfind(" (tracked: "); pos != V::npos && num(x.substr(pos + 11u))) {
+            return "已生成 NPC：" + tr(x.substr(0u, pos)) + "（已追踪：" + std::string(x.substr(pos + 11u)) + "）";
+        }
+    }
+    if (auto x=between("NPC spawner unavailable (", ")"); !x.empty()) {
+        return "NPC 生成器不可用（" + (x == "unknown" ? std::string("未知原因") : std::string(x)) + "）";
+    }
+    if (auto x=between("Deleted ", " spawned NPC(s)"); num(x)) {
+        return "已删除 " + std::string(x) + " 个已生成的 NPC";
+    }
+    if (key.starts_with("Deleted ") && key.ends_with(" NPC(s)")) {
+        constexpr V mid = " spawned NPC(s); failed to delete ";
+        if (const auto pos = key.find(mid); pos != V::npos) {
+            const auto del_n = key.substr(8u, pos - 8u);
+            const auto fail_n = key.substr(pos + mid.size(), key.size() - (pos + mid.size()) - 7u);
+            if (num(del_n) && num(fail_n)) {
+                return "已删除 " + std::string(del_n) + " 个已生成的 NPC；" + std::string(fail_n) + " 个删除失败";
+            }
+        }
+    }
+    if (auto x=between("Found ", " unlisted / standout)"); !x.empty()) {
+        constexpr V live_mid = " live preset(s) (";
+        if (const auto pos = x.find(live_mid); pos != V::npos) {
+            const auto total = x.substr(0u, pos);
+            const auto unlisted = x.substr(pos + live_mid.size());
+            if (num(total) && num(unlisted)) {
+                return "找到 " + std::string(total) + " 个实时预设（" + std::string(unlisted) + " 个未收录 / 特色）";
+            }
+        }
+        constexpr V for_mid = " preset(s) for ";
+        if (const auto pos = x.find(for_mid); pos != V::npos) {
+            const auto total = x.substr(0u, pos);
+            const auto rest = x.substr(pos + for_mid.size());
+            if (const auto lp = rest.rfind(" ("); lp != V::npos) {
+                const auto veh = rest.substr(0u, lp);
+                const auto unlisted = rest.substr(lp + 2u);
+                if (num(total) && !veh.empty() && num(unlisted)) {
+                    return "为 " + tr(veh) + " 找到 " + std::string(total) + " 个预设（" + std::string(unlisted) + " 个未收录 / 特色）";
+                }
+            }
+        }
+    }
+    if (key.starts_with("Runtime Preset ") && key.size() > 15u) {
+        return "运行时预设 " + std::string(key.substr(15u));
+    }
+    if (auto x=between("", " dicts"); num(x)) {
+        return std::string(x) + " 个字典";
+    }
+    if (auto x=between("Play on this NPC | Key: ", ""); !x.empty()) {
+        return "在此 NPC 上播放 · 动作标识：" + std::string(x);
+    }
+    if (key.starts_with("No parsed clips. Dict hash ")) {
+        std::string rest(key.substr(27u));
+        replace(rest, " strIdx ", " · 流索引 ");
+        return "未解析到动作片段。字典哈希 " + rest;
+    }
+    if (const auto pos = key.find(" clip(s). Dict hash "); pos != V::npos && num(key.substr(0u, pos))) {
+        return std::string(key.substr(0u, pos)) + " 个动作片段。字典哈希 " + std::string(key.substr(pos + 20u));
+    }
+    if (key.starts_with("hash 0x") && key.find("  strIdx ") != V::npos) {
+        std::string v(key.substr(5u));
+        replace(v, "  strIdx ", " · 流索引 ");
+        return "哈希 " + v;
+    }
+    if (key.starts_with("Play on this NPC. Clip hash ") && key.ends_with("s")) {
+        std::string rest(key.substr(28u, key.size() - 29u));
+        replace(rest, "  duration ", " · 时长 ");
+        return "在此 NPC 上播放。片段哈希 " + rest + " 秒";
+    }
+    if (key.starts_with("Play on the player ped. Clip hash ") && key.ends_with("s")) {
+        std::string rest(key.substr(34u, key.size() - 35u));
+        replace(rest, "  duration ", " · 时长 ");
+        return "在玩家角色上播放。片段哈希 " + rest + " 秒";
+    }
+    if (auto x=between("Streamed packs refreshed: ", " clip dictionary"); num(x)) {
+        return "已刷新流式动作包：" + std::string(x) + " 个动作片段字典";
+    }
+    if (auto x=between("Streamed packs refreshed: ", " clip dictionaries"); num(x)) {
+        return "已刷新流式动作包：" + std::string(x) + " 个动作片段字典";
+    }
     for (const auto& [from,to] : prefixes) {
         if (key.starts_with(from) && key.size()>from.size()) return std::string(to)+tr(key.substr(from.size()));
     }
@@ -1282,10 +1384,14 @@ std::string zh_menu_fields(std::string_view key) {
         return std::string(x) + " · 通过 _APPLY_VEHICLE_PRESET_BY_HASH 应用到当前载具。";
     }
     if (auto x = between("", " | Unlisted runtime preset; apply to your current vehicle."); !x.empty()) {
-        return std::string(x) + " · 未收录运行时预设；应用到当前载具。";
+        std::string head(x);
+        replace(head, " | Make item ", " · 部件项 ");
+        return head + " · 未收录运行时预设；应用到当前载具。";
     }
     if (auto x = between("", " | Unlisted preset for current vehicle; apply now or use in Spawn by Name / 0xHash."); !x.empty()) {
-        return std::string(x) + " · 当前载具的未收录预设；立即应用或用于“按模型名或哈希生成”。";
+        std::string head(x);
+        replace(head, " | Make item ", " · 部件项 ");
+        return head + " · 当前载具的未收录预设；立即应用或用于“按模型名或哈希生成”。";
     }
     if (auto x = between("UNLISTED FOR ", ")"); !x.empty()) {
         return "当前载具未收录预设：" + std::string(x) + ")";
@@ -2148,56 +2254,6 @@ std::string translate_zh_cn_dynamic(std::string_view key) {
             if (builtin_zh_cn_table().contains(part)) return zh + localized(part);
         }
     }
-    // Strip trailing "(N)" counter, translate stem, re-attach "(N)".
-    const std::size_t lparen = key.rfind(" (");
-    if (lparen != std::string_view::npos && lparen > 1u && key.back() == ')') {
-        const std::string_view stem = key.substr(0u, lparen);
-        const std::string_view suffix = key.substr(lparen);
-        const auto& tbl = builtin_zh_cn_table();
-        if (const auto it = tbl.find(stem); it != tbl.end()) {
-            return std::string(it->second) + std::string(suffix);
-        }
-        static constexpr std::array<std::pair<std::string_view, std::string_view>, 32> kStemMap = {{
-            {"Recently Spawned Vehicles", "最近生成的载具"},
-            {"RECENTLY SPAWNED", "最近生成"},
-            {"VEHICLE SPAWNER", "载具刷车器"},
-            {"Favorite Vehicles", "收藏载具"},
-            {"Manage Favorites", "管理收藏"},
-            {"Manage Spawned Objects", "管理已生成物体"},
-            {"Custom Vehicle Presets", "自定义载具预设"},
-            {"SAVED BOOKMARKS", "自定义书签"},
-            {"SAVED LOCATIONS", "已存地点"},
-            {"LOADOUT PRESETS", "配置预设"},
-            {"LUAU SCRIPTS", "Luau 脚本"},
-            {"SPAWNED OBJECTS", "已生成物体"},
-            {"NEARBY NPCS", "附近 NPC"},
-            {"BODYGUARDS", "保镖"},
-            {"LEONIDA LANDMARKS", "莱昂尼达地标"},
-            {"SCENARIOS & EMOTES", "动作与场景表情"},
-            {"ALL WORLD POIS", "全部世界地标"},
-            {"ALL PEDS", "全部行人"},
-            {"ALL WARDROBE ITEMS", "全部衣柜物品"},
-            {"DELETE BOOKMARK", "删除书签"},
-            {"DELETE LOADOUT", "删除配置"},
-            {"EXAMPLE LUAU MODS", "示例 Luau 模组"},
-            {"ALL PROPS", "全部物体"},
-            {"WITH PICTURES", "含预览图"},
-            {"With Pictures", "含预览图"},
-            {"Prop Catalog", "物体目录"},
-            {"Factory Versions", "原厂预设"},
-            {"Unique Variants", "特殊变体"},
-            {"Hidden & Unused", "隐藏与未启用"},
-            {"INSTALLED ADD-ONS", "已安装载具扩展包"},
-            {"ACTIVE STORY NODES", "活跃剧情节点"},
-            {"SPAWN ANY NPC AS BODYGUARD", "将任意 NPC 生成为保镖"},
-        }};
-        for (const auto& [en_stem, zh_stem] : kStemMap) {
-            if (stem == en_stem) {
-                return std::string(zh_stem) + std::string(suffix);
-            }
-        }
-    }
-
     // Dynamic "N menu" / "N menus" / "N item" / "N items" badges.
     if (ends_with(key, " menus")) {
         return std::string(key.substr(0u, key.size() - 6u)) + " 个菜单";
@@ -2238,7 +2294,7 @@ std::string translate_zh_cn_dynamic(std::string_view key) {
         return "安装 " + std::string(key.substr(8u));
     }
     if (starts_with(key, "Remove ")) {
-        return "卸载 " + std::string(key.substr(7u));
+        return "移除 " + localized(key.substr(7u));
     }
     if (starts_with(key, "Delete: ")) {
         return "删除: " + std::string(key.substr(8u));
@@ -2262,6 +2318,63 @@ std::string translate_zh_cn_dynamic(std::string_view key) {
         return "警笛、远光/全部灯光、车身污渍、引擎耐久、氮气与自定义车牌。";
     }
 
+    return {};
+}
+
+// Built-in fallback for trailing "(N)" counter headings (e.g. "BODYGUARDS (12)").
+// Kept separate from translate_zh_cn_dynamic() so user prefix overrides in zh-CN.json
+// (such as "BODYGUARDS": "护卫") still customize counter headings without hijacking
+// full built-in keys or structured dynamic templates.
+std::string translate_zh_cn_stem_counter(std::string_view key) {
+    const std::size_t lparen = key.rfind(" (");
+    if (lparen == std::string_view::npos || lparen <= 1u || key.back() != ')') {
+        return {};
+    }
+    const std::string_view stem = key.substr(0u, lparen);
+    const std::string_view suffix = key.substr(lparen);
+    const auto& tbl = builtin_zh_cn_table();
+    if (const auto it = tbl.find(stem); it != tbl.end()) {
+        return std::string(it->second) + std::string(suffix);
+    }
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 32> kStemMap = {{
+        {"Recently Spawned Vehicles", "最近生成的载具"},
+        {"RECENTLY SPAWNED", "最近生成"},
+        {"VEHICLE SPAWNER", "载具刷车器"},
+        {"Favorite Vehicles", "收藏载具"},
+        {"Manage Favorites", "管理收藏"},
+        {"Manage Spawned Objects", "管理已生成物体"},
+        {"Custom Vehicle Presets", "自定义载具预设"},
+        {"SAVED BOOKMARKS", "自定义书签"},
+        {"SAVED LOCATIONS", "已存地点"},
+        {"LOADOUT PRESETS", "配置预设"},
+        {"LUAU SCRIPTS", "Luau 脚本"},
+        {"SPAWNED OBJECTS", "已生成物体"},
+        {"NEARBY NPCS", "附近 NPC"},
+        {"BODYGUARDS", "保镖"},
+        {"LEONIDA LANDMARKS", "莱昂尼达地标"},
+        {"SCENARIOS & EMOTES", "动作与场景表情"},
+        {"ALL WORLD POIS", "全部世界地标"},
+        {"ALL PEDS", "全部行人"},
+        {"ALL WARDROBE ITEMS", "全部衣柜物品"},
+        {"DELETE BOOKMARK", "删除书签"},
+        {"DELETE LOADOUT", "删除配置"},
+        {"EXAMPLE LUAU MODS", "示例 Luau 模组"},
+        {"ALL PROPS", "全部物体"},
+        {"WITH PICTURES", "含预览图"},
+        {"With Pictures", "含预览图"},
+        {"Prop Catalog", "物体目录"},
+        {"Factory Versions", "原厂预设"},
+        {"Unique Variants", "特殊变体"},
+        {"Hidden & Unused", "隐藏与未启用"},
+        {"INSTALLED ADD-ONS", "已安装载具扩展包"},
+        {"ACTIVE STORY NODES", "活跃剧情节点"},
+        {"SPAWN ANY NPC AS BODYGUARD", "将任意 NPC 生成为保镖"},
+    }};
+    for (const auto& [en_stem, zh_stem] : kStemMap) {
+        if (stem == en_stem) {
+            return std::string(zh_stem) + std::string(suffix);
+        }
+    }
     return {};
 }
 
@@ -2962,9 +3075,10 @@ std::string MenuI18n::translate_locked(const std::string& code, std::string_view
             if (key.starts_with("Prop 0x")) return "未知物体 " + std::string(key.substr(5));
             if (key.starts_with("World Prop [")) return "场景物体 " + std::string(key.substr(11));
             if (key.starts_with("Loaded Prop [")) return "已加载物体 " + std::string(key.substr(12));
-        }
-        if (auto prefixed = translate_by_prefix(key, fullwidth_colon, lookup_override); !prefixed.empty()) {
-            return prefixed;
+        } else {
+            if (auto prefixed = translate_by_prefix(key, fullwidth_colon, lookup_override); !prefixed.empty()) {
+                return prefixed;
+            }
         }
     }
     if (code == "zh-CN") {
@@ -2978,6 +3092,19 @@ std::string MenuI18n::translate_locked(const std::string& code, std::string_view
         }
         if (auto dynamic = translate_zh_cn_dynamic(key); !dynamic.empty()) {
             return dynamic;
+        }
+        if (const auto ov_it = overrides_.find(code); ov_it != overrides_.end()) {
+            const auto& strings = ov_it->second.strings;
+            const auto lookup_override = [&strings](std::string_view text) -> std::string_view {
+                const auto it = strings.find(std::string(text));
+                return it == strings.end() ? std::string_view{} : std::string_view(it->second);
+            };
+            if (auto prefixed = translate_by_prefix(key, fullwidth_colon, lookup_override); !prefixed.empty()) {
+                return prefixed;
+            }
+        }
+        if (auto stem = translate_zh_cn_stem_counter(key); !stem.empty()) {
+            return stem;
         }
         if (auto prefixed = translate_by_prefix(key, fullwidth_colon, lookup_builtin); !prefixed.empty()) {
             return prefixed;
@@ -3078,6 +3205,7 @@ std::string MenuI18n::collect_active_utf8_corpus() const {
         corpus += "最近生成的载具刷车器收藏管理已生成物体自定义预设书签已存地点配置脚本附近保镖莱昂尼达地标动作场景表情全部世界行人衣柜物品删除示例模组个菜单项界面语言已应用调校灯光分组车漆设置车牌安装卸载重载浏览并出分类一键重新辆满状态整备自动进清理旧无敌氮气加速追踪器改装件警笛远光污渍引擎耐久";
         corpus += "原厂预览图显示基础车型选择回车将“”第章主线角色任务联系人剧情流程节点活跃目录未命名我的车库搜索动物命名暂停力量体能专注均设为级训练等级实时生命值整数不可用该选项当前不在页面上绑定保留恢复冲突键也是热生效条件始终仅步行副方块移除进入检查注册状态原生表中刷新流式动作包动画未能播放存入转账特殊变体隐藏含扩展方案跳过排队重命名";
         corpus += "×米左右中大小号宽窄版匝道国道州际公路（）";
+        corpus += "运行时预设部件项未收录特色实时引擎拒绝生成超时未知原因已追踪服装移除失败排队请求就绪匹配字典流索引片段时长秒；：·—‘’";
     }
     if (const auto ov_it = overrides_.find(active_language_); ov_it != overrides_.end()) {
         for (const auto& [k, v] : ov_it->second.strings) {

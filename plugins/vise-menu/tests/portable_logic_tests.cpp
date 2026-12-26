@@ -6591,6 +6591,129 @@ void test_npc_spawner_zh_cn_i18n() {
     CHECK(i18n.translate("Type to filter Police NPC models.").find("NPC 模型。") != std::string::npos);
 }
 
+void test_zh_cn_override_prefix_precedence_and_v101_i18n() {
+    using namespace vise_menu;
+
+    ScopedTempDir tmp("i18n_zh_v101");
+    {
+        std::ofstream zh(tmp.path / "zh-CN.json", std::ios::binary);
+        zh << R"json({
+            "BODYGUARDS": "护卫",
+            "Active": "活跃",
+            "Spawned ": "已生成：",
+            "Spawning ": "正在生成：",
+            "Remove ": "卸载 ",
+            "Enter a vehicle model name or 0x... hash64": "旧模型输入提示",
+            "Sit in a vehicle first": "自定义坐车提示"
+        })json";
+        std::ofstream tr(tmp.path / "tr.json", std::ios::binary);
+        tr << R"json({"Active":"Etkin"})json";
+        std::ofstream zhtw(tmp.path / "zh-TW.json", std::ios::binary);
+        zhtw << R"json({"Active":"啟用"})json";
+    }
+
+    MenuI18n ov_i18n(tmp.path);
+    CHECK(ov_i18n.set_language("zh-CN"));
+    // Exact external override still has highest priority.
+    CHECK(ov_i18n.translate("Sit in a vehicle first") == "自定义坐车提示");
+    // Built-in exact & structured dynamic templates beat external fuzzy prefix splits.
+    CHECK(ov_i18n.translate("Spawned NPC changed; select it again") == "已生成的 NPC 列表已变化，请重新选择");
+    CHECK(ov_i18n.translate("Spawning NPC: Cop...") == "正在生成 NPC：Cop...");
+    CHECK(ov_i18n.translate("Spawned NPC: Cop (tracked: 2)") == "已生成 NPC：Cop（已追踪：2）");
+    CHECK(ov_i18n.translate("Enter a vehicle model name or 0x... hash64 (optional :0xPresetHash)") ==
+          "请输入载具模型名或以 0x 开头的 64 位哈希（可选 :0x预设哈希）");
+    CHECK(ov_i18n.translate("Remove All Key Bindings") == "清除全部按键绑定");
+    // Legitimate external zh-CN.json prefix overrides remain intact.
+    CHECK(ov_i18n.translate("BODYGUARDS (12)") == "护卫 (12)");
+    CHECK(ov_i18n.translate("Active: 3 mods") == "活跃：3 mods");
+    // Non-zh-CN languages (en and community packs) keep exact existing behavior.
+    CHECK(ov_i18n.translate_in("en", "Spawned NPC changed; select it again") == "Spawned NPC changed; select it again");
+    CHECK(ov_i18n.translate_in("tr", "Active: 3 mods") == "Etkin: 3 mods");
+    CHECK(ov_i18n.translate_in("zh-TW", "Active: 3 mods") == "啟用：3 mods");
+
+    // Built-in v1.0.1 coverage without external overrides.
+    MenuI18n i18n(tmp.path / "empty_locales");
+    CHECK(i18n.set_language("zh-CN"));
+    const std::string corpus = i18n.collect_active_utf8_corpus();
+    const auto check_zh = [&](std::string_view key, std::string_view expected) {
+        const std::string got = i18n.translate(key);
+        CHECK(got == expected);
+        // Every non-ASCII codepoint emitted by translation must be in the active glyph corpus.
+        std::size_t pos = 0u;
+        while (pos < got.size()) {
+            const std::size_t start = pos;
+            std::uint32_t cp = 0u;
+            CHECK(decode_utf8_codepoint(got, pos, cp));
+            if (cp >= 0x80u) {
+                CHECK(corpus.find(got.substr(start, pos - start)) != std::string::npos);
+            }
+        }
+    };
+
+    check_zh("Remove All Key Bindings", "清除全部按键绑定");
+    check_zh("Removes every row key binding. Press twice within 3 seconds to confirm.",
+             "移除所有菜单项的按键绑定。请在 3 秒内连按两次以确认。");
+    check_zh("Press again to remove all key bindings", "再按一次以清除全部按键绑定");
+    check_zh("All key bindings removed", "已清除全部按键绑定");
+    check_zh("Enter a non-zero 32-bit preset hash (e.g. 0x1AF8E89A)", "请输入非零 32 位预设哈希（例如 0x1AF8E89A）");
+    check_zh("Sit in a vehicle first", "请先坐进一辆载具");
+    check_zh("Enter a 32-bit 0xPresetHash (e.g. 0x1AF8E89A)", "请输入 32 位 0x 预设哈希（例如 0x1AF8E89A）");
+    check_zh("No runtime vehicle presets found (game catalog not loaded yet)", "未找到运行时载具预设（游戏目录尚未加载）");
+    check_zh("UNLISTED", "未收录");
+    check_zh("Applied preset: 0x1AF8E89A", "已应用预设：0x1AF8E89A");
+    check_zh("Preset rejected on this vehicle: 0x1AF8E89A", "当前载具不接受此预设：0x1AF8E89A");
+    check_zh("No runtime presets returned for Caracara 4x4", "未找到该载具的运行时预设：Caracara 4x4");
+    check_zh("Found 5 preset(s) for Caracara 4x4 (2 unlisted / standout)",
+             "为 Caracara 4x4 找到 5 个预设（2 个未收录 / 特色）");
+    check_zh("Found 12 live preset(s) (4 unlisted / standout)",
+             "找到 12 个实时预设（4 个未收录 / 特色）");
+    check_zh("Runtime Preset 0xCAFEBABE", "运行时预设 0xCAFEBABE");
+    check_zh("caracara4x4:0xCAFEBABE | Make item 0x13579BDF | Unlisted preset for current vehicle; apply now or use in Spawn by Name / 0xHash.",
+             "caracara4x4:0xCAFEBABE · 部件项 0x13579BDF · 当前载具的未收录预设；立即应用或用于“按模型名或哈希生成”。");
+    check_zh("0xCAFEBABE | Make item 0x13579BDF | Unlisted runtime preset; apply to your current vehicle.",
+             "0xCAFEBABE · 部件项 0x13579BDF · 未收录运行时预设；应用到当前载具。");
+    check_zh("Refused: cannot modify player ped", "已拒绝：无法修改玩家角色");
+    check_zh("Refused: cannot modify preserved protagonist", "已拒绝：无法修改保留的原主角");
+    check_zh("Refused: cannot modify story partner", "已拒绝：无法修改剧情同伴");
+    check_zh("Invalid NPC handle", "无效的 NPC 句柄");
+    check_zh("Wait for this NPC's outfit request to finish", "请等待此 NPC 的服装请求完成");
+    check_zh("NPC no longer exists", "该 NPC 已不存在");
+    check_zh("NPC deletion failed; NPC remains tracked", "删除 NPC 失败，该 NPC 仍在追踪列表中");
+    check_zh("Wait for the NPC outfit request to finish before deleting all", "请等待 NPC 服装请求完成后再全部删除");
+    check_zh("Wait for the NPC spawn to finish before deleting all", "请等待 NPC 生成完成后再全部删除");
+    check_zh("Deleted 3 spawned NPC(s)", "已删除 3 个已生成的 NPC");
+    check_zh("Deleted 2 spawned NPC(s); failed to delete 1 NPC(s)", "已删除 2 个已生成的 NPC；1 个删除失败");
+    check_zh("NPC spawn already in progress", "正在生成 NPC，请稍候");
+    check_zh("NPC spawn timed out: Cop", "NPC 生成超时：Cop");
+    check_zh("NPC spawner unavailable (unknown)", "NPC 生成器不可用（未知原因）");
+    check_zh("Engine refused NPC spawn: Cop", "引擎拒绝生成 NPC：Cop");
+    check_zh("NPC spawn failed: Cop", "NPC 生成失败：Cop");
+    CHECK(i18n.translate("Remove Scarf") == "移除 Scarf");
+    check_zh("NPC outfit removal failed: Hat", "NPC 服装移除失败：帽子");
+    check_zh("NPC outfit stripped: Hat", "已移除 NPC 服装：帽子");
+    check_zh("NPC outfit removal queued: Hat", "已排队移除 NPC 服装：帽子");
+    check_zh("NPC outfit request not armed: Hat", "NPC 服装移除请求未就绪：帽子");
+    check_zh("No matching outfit items found: Hat", "未找到匹配的服装物品：帽子");
+    check_zh("Stopped NPC animation", "已停止 NPC 动画");
+    check_zh("NPC animation canceled: target no longer exists", "NPC 动画已取消：目标已不存在");
+    check_zh("NPC Anim: Dance", "NPC 动画：Dance");
+    check_zh("Anim dict not found: 0x12345678", "未找到动画字典：0x12345678");
+    check_zh("Streaming NPC anim dict 0x12345678...", "正在加载 NPC 动画字典：0x12345678...");
+    check_zh("Playing NPC anim: clip_a", "正在播放 NPC 动画：clip_a");
+    check_zh("Timed out loading NPC anim dict 0x12345678", "加载 NPC 动画字典超时：0x12345678");
+    check_zh("NPC anim did not start: clip_a", "NPC 动画未能播放：clip_a");
+    check_zh("1 dict", "1 个字典");
+    check_zh("4 dicts", "4 个字典");
+    check_zh("Play on this NPC | Key: anim_key", "在此 NPC 上播放 · 动作标识：anim_key");
+    check_zh("No parsed clips. Dict hash 0x12345678 strIdx 9", "未解析到动作片段。字典哈希 0x12345678 · 流索引 9");
+    check_zh("3 clip(s). Dict hash 0x12345678", "3 个动作片段。字典哈希 0x12345678");
+    check_zh("Play on this NPC. Clip hash 0xABCD1234  duration 1.5s", "在此 NPC 上播放。片段哈希 0xABCD1234 · 时长 1.5 秒");
+    check_zh("Streamed packs refreshed: 2 clip dictionaries", "已刷新流式动作包：2 个动作片段字典");
+    check_zh("Quitting game...", "正在退出游戏...");
+    check_zh("Game pause unavailable", "游戏暂停不可用");
+    check_zh("Could not resume game yet. Retrying.", "暂无法恢复游戏，正在重试。");
+}
+
 } // namespace
 
 int main() {
@@ -6670,6 +6793,7 @@ int main() {
     test_world_chaos_logic();
     test_animal_controls_logic();
     test_npc_spawner_zh_cn_i18n();
+    test_zh_cn_override_prefix_precedence_and_v101_i18n();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);

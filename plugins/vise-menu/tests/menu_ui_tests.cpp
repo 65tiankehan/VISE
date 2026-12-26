@@ -14635,6 +14635,21 @@ void test_row_key_bindings_menu_ui() {
         reloaded.reset_settings_to_defaults();
         CHECK(!reloaded.row_key_bindings().enabled && reloaded.row_key_bindings().items.size() == 1u);
         MenuPage kb2 = reloaded.build_page("settings_key_bindings");
+        {
+            MenuI18n zh_kb;
+            zh_kb.set_language("zh-CN");
+            MenuPage kb2_zh = kb2;
+            localize_menu_page(kb2_zh, zh_kb);
+            bool saw_remove_all_zh = false;
+            for (const auto& r : kb2_zh.rows) {
+                if (r.label == "清除全部按键绑定") {
+                    saw_remove_all_zh = true;
+                    CHECK(std::any_of(r.description.begin(), r.description.end(),
+                                      [](unsigned char c) { return c >= 0xE0u; }));
+                }
+            }
+            CHECK(saw_remove_all_zh);
+        }
         const MenuRow* remove_all = nullptr;
         for (const auto& r : kb2.rows) {
             if (r.label == "Remove All Key Bindings") remove_all = &r;
@@ -17405,6 +17420,49 @@ void test_npc_spawner_lifecycle_and_safety() {
 
     const MenuPage npc0_page = trainer.build_page("npc_spawned_npc_0");
     CHECK(npc0_page.subtitle == "Alligator");
+    {
+        MenuI18n zh_npc;
+        zh_npc.set_language("zh-CN");
+        const auto check_page_zh = [&](const std::string& pid) {
+            MenuPage page = trainer.build_page(pid);
+            localize_menu_page(page, zh_npc);
+            if (!page.subtitle.empty() && page.subtitle != "Alligator") {
+                CHECK(std::any_of(page.subtitle.begin(), page.subtitle.end(),
+                                  [](unsigned char c) { return c >= 0xE0u; }));
+            }
+            for (const auto& r : page.rows) {
+                if (!r.description.empty()) {
+                    CHECK(std::any_of(r.description.begin(), r.description.end(),
+                                      [](unsigned char c) { return c >= 0xE0u; }));
+                }
+                if (!r.input_prompt.empty()) {
+                    CHECK(std::any_of(r.input_prompt.begin(), r.input_prompt.end(),
+                                      [](unsigned char c) { return c >= 0xE0u; }));
+                }
+            }
+            return page;
+        };
+        const MenuPage z_list = check_page_zh("npc_spawned");
+        CHECK(find_row(z_list, "删除所有已生成的 NPC") != nullptr);
+        CHECK(find_row(z_list, "删除所有已生成的 NPC")->right_text == "全删");
+        (void)check_page_zh("npc_spawned_npc_0");
+        const MenuPage z_outfit = check_page_zh("npc_spawned_outfit_0");
+        CHECK(!z_outfit.rows.empty());
+        for (const auto& r : z_outfit.rows) {
+            CHECK(r.label.find("卸载") == std::string::npos);
+        }
+        const MenuPage z_anim = check_page_zh("npc_spawned_anim_0");
+        CHECK(find_row(z_anim, "自定义动画字典与片段") != nullptr);
+        const MenuPage z_fav = check_page_zh("npc_spawned_anim_favorites_0");
+        CHECK(find_row(z_fav, "暂无收藏") != nullptr);
+        (void)check_page_zh("npc_spawned_anim_all_0");
+        (void)check_page_zh("npc_spawned_anim_custom_0");
+        const MenuPage z_zcd = check_page_zh("npc_spawned_anim_zcd_0_00000001");
+        CHECK(find_row(z_zcd, "该动作片段字典已取消注册") != nullptr);
+        const MenuPage z_inv = check_page_zh("npc_spawned_npc_99");
+        CHECK(find_row(z_inv, "该 NPC 已不在追踪列表中") != nullptr);
+        CHECK(find_row(z_inv, "该 NPC 已不在追踪列表中")->right_text == "无效");
+    }
     const MenuRow* del0 = find_row(npc0_page, "Delete NPC");
     CHECK(del0 != nullptr && del0->on_activate);
 
@@ -17709,6 +17767,10 @@ void test_vehicle_standout_and_live_presets_454() {
         zh_i18n.set_language("zh-CN");
         MenuPage localized = unlisted;
         localize_menu_page(localized, zh_i18n);
+        const auto* zh_runtime = find_row(localized, "运行时预设 0xCAFEBABE");
+        CHECK(zh_runtime != nullptr);
+        CHECK(zh_runtime && zh_runtime->description.find("Make item") == std::string::npos);
+        CHECK(zh_runtime && zh_runtime->description.find("部件项 0x13579BDF") != std::string::npos);
         for (const auto& row : localized.rows) {
             if (!row.description.empty()) {
                 const bool has_utf8 = std::any_of(row.description.begin(), row.description.end(),
