@@ -23,6 +23,7 @@
 #include <vise/mod_package.hpp>
 #include <vise/outfit_items.hpp>
 #include <vise/vehicle_create.hpp>
+#include <vise/vehicle_kits.hpp>
 #include <vise/inline_hook.hpp>
 #include <vise/jump_hook.hpp>
 #include <vise/log_history.hpp>
@@ -48,8 +49,13 @@
 #include <vise/ped_spawn.hpp>
 #include <vise/tracked_spawn.hpp>
 #include <vise/vehicle_cosmetics_natives.hpp>
+#include <vise/timecycle.hpp>
+#include <vise/vehicle_durability.hpp>
+#include <vise/weapon_tuning.hpp>
+#include <vise/vehicle_fit_guard.hpp>
 #include <vise/vehicle_handling_natives.hpp>
 #include <vise/vehicle_part_params.hpp>
+#include <vise/vehicle_shop_event.hpp>
 #include <vise/door_natives.hpp>
 #include <vise/entity_pools.hpp>
 #include <vise/weather_wind_natives.hpp>
@@ -66,6 +72,7 @@
 #include <vise/item_catalog.hpp>
 #include <vise/pose_weapon_natives.hpp>
 #include <vise/weapon_register.hpp>
+#include <vise/modshop_tables.hpp>
 #include <vise/shop_catalog.hpp>
 #include <vise/native_items.hpp>
 #include <vise/native_store.hpp>
@@ -135,6 +142,20 @@ static_assert(offsetof(vise_core_status_info_t, tick_count) == VISE_CORE_STATUS_
 static_assert(sizeof(vise_core_status_info_t) == 40u);
 static_assert(vise::core::NativeCallContext::max_native_args == VISE_NATIVE_MAX_ARGS);
 static_assert(VISE_NATIVE_MAX_ARGS == 32u);
+
+extern "C" {
+typedef struct vise_early_hook_desc_v1 {
+    uint32_t size;
+    uint32_t flags;
+    uint64_t target_rva;
+    void* detour;
+    void** original;
+    const uint8_t* expected;
+    uint32_t expected_len;
+    uint32_t reserved;
+} vise_early_hook_desc_v1;
+}
+static_assert(sizeof(vise_early_hook_desc_v1) == sizeof(vise_hook_desc_v1));
 
 void (*g_vise_note_game_input_fallback)() noexcept = nullptr;
 
@@ -275,7 +296,8 @@ public:
                 bool luau_ui_bound,
                 vise_luau_dispatch_ui_fn luau_dispatch_ui,
                 LuauHasUiHandlersFn luau_has_ui_handlers,
-                std::size_t vicehook_hud_callbacks) noexcept
+                std::size_t vicehook_hud_callbacks,
+                uint64_t image_base) noexcept
     {
         std::lock_guard<std::mutex> lock(mutex_);
         core_ = core;
@@ -283,6 +305,7 @@ public:
         luau_dispatch_ui_ = luau_dispatch_ui;
         luau_has_ui_handlers_ = luau_has_ui_handlers;
         vicehook_hud_callbacks_ = vicehook_hud_callbacks;
+        image_base_ = image_base;
         attached_.store(true, std::memory_order_release);
     }
 
@@ -295,6 +318,7 @@ public:
         luau_dispatch_ui_ = nullptr;
         luau_has_ui_handlers_ = nullptr;
         vicehook_hud_callbacks_ = 0u;
+        image_base_ = 0u;
         vise::core::external_hud_buffer().set_mode(vise::core::ExternalHudMode::disabled);
     }
 
@@ -328,8 +352,11 @@ public:
             luau_ui_bound_ && luau_dispatch_ui_ != nullptr &&
             (luau_has_ui_handlers_ == nullptr || luau_has_ui_handlers_(0) != 0);
         const bool has_native_hud = core_->hud_count() > vicehook_hud_callbacks_;
+        const bool pause_open = core_->pause_plugins_open();
+        const bool pause_child = core_->pause_plugins_child_active();
+        const bool has_pause_plugins = pause_open || pause_child;
 
-        if (!has_watermark && !has_luau_hud && !has_native_hud) {
+        if (!has_watermark && !has_luau_hud && !has_native_hud && !has_pause_plugins) {
             if (buffer.has_published_commands())
                 buffer.clear_published();
             return buffer.read_snapshot(io_poll, slots_restored);
@@ -366,20 +393,29 @@ public:
                 }
                 capture_.restore_clip_depth(clip_saved);
             }
-            if (has_native_hud) {
+            if (has_native_hud || has_pause_plugins) {
                 const vise_draw_api_v1 draw_api =
                     vise::core::make_external_overlay_draw_api(vw, vh);
-                vise::offline::Core::HudCallbackScope hud_scope{};
-                hud_scope.context = &capture_;
-                hud_scope.save = [](void* ctx) noexcept -> uint64_t {
-                    return static_cast<uint64_t>(
-                        static_cast<vise::core::ExternalHudCaptureContext*>(ctx)->save_clip_depth());
-                };
-                hud_scope.restore = [](void* ctx, uint64_t packed) noexcept {
-                    static_cast<vise::core::ExternalHudCaptureContext*>(ctx)->restore_clip_depth(
-                        static_cast<std::size_t>(packed));
-                };
-                (void)core_->dispatch_hud(&draw_api, &hud_scope);
+                if (pause_child)
+                    core_->render_pause_plugins_backdrop(draw_api);
+                if (has_native_hud) {
+                    vise::offline::Core::HudCallbackScope hud_scope{};
+                    hud_scope.context = &capture_;
+                    hud_scope.save = [](void* ctx) noexcept -> uint64_t {
+                        return static_cast<uint64_t>(
+                            static_cast<vise::core::ExternalHudCaptureContext*>(ctx)->save_clip_depth());
+                    };
+                    hud_scope.restore = [](void* ctx, uint64_t packed) noexcept {
+                        static_cast<vise::core::ExternalHudCaptureContext*>(ctx)->restore_clip_depth(
+                            static_cast<std::size_t>(packed));
+                    };
+                    (void)core_->dispatch_hud(&draw_api, &hud_scope);
+                }
+                if (pause_open) {
+                    core_->render_pause_plugins(draw_api,
+                                                vise::core::sample_pause_input(draw_api, image_base_),
+                                                GetTickCount64());
+                }
             }
         }
         buffer.publish(capture_, slots_restored);
@@ -394,6 +430,7 @@ private:
     vise_luau_dispatch_ui_fn luau_dispatch_ui_ = nullptr;
     LuauHasUiHandlersFn luau_has_ui_handlers_ = nullptr;
     std::size_t vicehook_hud_callbacks_ = 0u;
+    uint64_t image_base_ = 0u;
     vise::core::ExternalHudCaptureContext capture_{};
 };
 
@@ -427,6 +464,7 @@ struct LiveScriptBridge {
     // VISE::_SET_TEXT_LABEL's state when it is offered: its words are put back
     // after each tick. Set and cleared with `core`, under g_core_dispatch_mutex.
     vise::core::TextLabelsNative* text_labels = nullptr;
+    std::atomic<bool> modshop_labels_applied{false};
     vise::core::PedSpawnNative* ped_spawn = nullptr;
     // Only dispatch touches the holders. Plugin unload can request release
     // from a worker without running title code on that worker.
@@ -478,6 +516,15 @@ LiveScriptBridge g_script_bridge{};
 thread_local uintptr_t g_active_script_thread = 0u;
 vise::core::GameUiRuntime g_game_ui{};
 vise::core::SpawnInterceptor g_spawn_interceptor{};
+
+vise::core::ModShopRegistry& modshop_registry() noexcept
+{
+    // Intentionally immortal on process exit so DLL_PROCESS_DETACH never
+    // acquires locks or suspends threads under the OS loader lock.
+    // Explicit hook teardown runs on the worker shutdown path.
+    static auto* instance = new vise::core::ModShopRegistry();
+    return *instance;
+}
 
 struct PedSpawnInterceptHook {
     vise::core::NearHook hook;
@@ -1825,6 +1872,32 @@ void log_text_labels_fault(const char* step,
         log_runtime_fault(std::string(vise::core::text_label_set_native_name) + ": game " + step +
                               " faulted; text labels are off until the game restarts",
                           target, report);
+    } catch (...) {
+    }
+}
+
+void log_vehicle_durability_fault(const char* stage,
+                                  const void* target,
+                                  const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(
+            std::string("vehicle durability (") + (stage ? stage : "unknown") +
+                ") faulted; hook auto-disabled until game restart",
+            target, report);
+    } catch (...) {
+    }
+}
+
+void log_timecycle_fault(const char* stage,
+                         const void* target,
+                         const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(
+            std::string("timecycle (") + (stage ? stage : "unknown") +
+                ") faulted; atmosphere hook stays disarmed until game restart",
+            target, report);
     } catch (...) {
     }
 }
@@ -5962,6 +6035,7 @@ void clear_script_bridge() noexcept
         g_script_bridge.core = nullptr;
         g_script_bridge.story.store(nullptr, std::memory_order_release);
         g_script_bridge.text_labels = nullptr;
+        g_script_bridge.modshop_labels_applied.store(false, std::memory_order_release);
     }
     g_script_bridge.dispatch_lock.clear(std::memory_order_release);
 }
@@ -6150,7 +6224,9 @@ void script_tick_detour(void* script_thread)
                 story->pending()) {
                 g_in_story_tick = true;
                 story_guard.tick_flag = true;
-                story->tick(reinterpret_cast<uintptr_t>(script_thread));
+                const auto redirected = g_title_load_slot.load(std::memory_order_acquire);
+                story->tick(reinterpret_cast<uintptr_t>(script_thread),
+                            redirected > 0 ? static_cast<uint32_t>(redirected) : 0u);
             }
         }
     }
@@ -6323,12 +6399,27 @@ void script_tick_detour(void* script_thread)
                                         // tables (at most once a second).
                                         if (g_script_bridge.text_labels) {
                                             vehicle_labels::start(*g_script_bridge.text_labels);
+                                            if (!g_script_bridge.modshop_labels_applied.load(
+                                                    std::memory_order_acquire) &&
+                                                g_script_bridge.text_labels->thread_ready &&
+                                                g_script_bridge.text_labels->thread_ready()) {
+                                                modshop_registry().apply_labels(
+                                                    *g_script_bridge.text_labels);
+                                                g_script_bridge.modshop_labels_applied.store(
+                                                    true, std::memory_order_release);
+                                            }
                                             vise::core::keep_text_labels(*g_script_bridge.text_labels, now);
                                         }
                                         vise::core::keep_native_items();
                                         run_weapon_bridge_tick();
                                         vise::core::keep_native_store();
+                                        vise::core::keep_vehicle_kits();
                                         vise::core::free_replaced_item_tables();
+                                        const std::string visit = vise::core::take_vehicle_shop_event(
+                                            g_script_bridge.core->has_event_subscription(vise::core::kVehicleShopEvent));
+                                        if (!visit.empty())
+                                            (void)g_script_bridge.core->emit_event(vise::core::kVehicleShopEvent, visit,
+                                                                                   VISE_EVENT_EMIT_DEFERRED);
                                     }
                                 } catch (...) {
                                 }
@@ -6362,6 +6453,193 @@ std::filesystem::path utf8_to_path(std::string_view utf8)
         u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(ch)));
     return std::filesystem::path(u8);
 }
+
+struct EarlyHookSlot {
+    uint32_t id = 0u;
+    HMODULE owner = nullptr;
+    uint64_t rva = 0u;
+    vise::core::EntryHook hook{};
+};
+
+class EarlyHookRegistry {
+public:
+    void set_image(uint64_t base, uint64_t size) noexcept
+    {
+        std::scoped_lock lock(mutex_);
+        image_base_ = base;
+        image_size_ = size;
+    }
+
+    void clear_and_remove_all() noexcept
+    {
+        std::size_t disarmed = 0u;
+        {
+            std::scoped_lock lock(mutex_);
+            image_base_ = 0u;
+            image_size_ = 0u;
+            for (auto& slot : slots_) {
+                if (!slot.hook.installed())
+                    continue;
+                if (!slot.hook.uninstall()) {
+                    (void)slot.hook.disarm();
+                    ++disarmed;
+                }
+                slot.id = 0u;
+                slot.owner = nullptr;
+                slot.rva = 0u;
+            }
+            active_count_ = 0u;
+        }
+        if (disarmed != 0u) {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg),
+                          "%zu early plugin hook(s) could not be removed on shutdown; "
+                          "they stay in place and call the original function",
+                          disarmed);
+            log_runtime_message(VISE_LOG_WARN, msg);
+        }
+    }
+
+    int register_hook(const vise_early_hook_desc_v1* desc, uint32_t* out_id,
+                      HMODULE owner) noexcept
+    {
+        if (out_id != nullptr)
+            *out_id = 0u;
+        if (desc == nullptr || out_id == nullptr)
+            return VISE_ERR_INVALID_ARG;
+        if (desc->size < sizeof(vise_early_hook_desc_v1) || desc->flags != 0u ||
+            desc->reserved != 0u || desc->detour == nullptr) {
+            return VISE_ERR_INVALID_ARG;
+        }
+        if (desc->expected_len > vise::core::EntryHook::max_expected)
+            return VISE_ERR_INVALID_ARG;
+        if (desc->expected_len > 0u && desc->expected == nullptr)
+            return VISE_ERR_INVALID_ARG;
+        if (!vise::core::EntryHook::supported())
+            return VISE_ERR_NOT_SUPPORTED;
+        if (owner == nullptr)
+            return VISE_ERR_UNAVAILABLE;
+
+        std::size_t core_hook_count = 0u;
+        {
+            std::lock_guard<std::mutex> lk(g_active_core_mutex);
+            if (g_active_core != nullptr)
+                core_hook_count = g_active_core->hook_count();
+        }
+
+        vise::core::EntryHookResult result = vise::core::EntryHookResult::ok;
+        const char* reason = nullptr;
+        bool out_of_slots = false;
+        {
+            std::scoped_lock lock(mutex_);
+            if (image_base_ == 0u || image_size_ < vise::core::EntryPlan::patch_len)
+                return VISE_ERR_NOT_SUPPORTED;
+            if (desc->target_rva >= image_size_ ||
+                image_size_ - desc->target_rva < vise::core::EntryPlan::patch_len) {
+                return VISE_ERR_INVALID_ARG;
+            }
+
+            EarlyHookSlot* available = nullptr;
+            for (auto& slot : slots_) {
+                if (slot.hook.installed() && slot.rva == desc->target_rva) {
+                    if (slot.owner != nullptr || !slot.hook.uninstall())
+                        return VISE_ERR_ALREADY_REGISTERED;
+                    slot.id = 0u;
+                    slot.rva = 0u;
+                }
+                if (available == nullptr && !slot.hook.installed())
+                    available = &slot;
+            }
+            if (available == nullptr ||
+                active_count_ + core_hook_count >= vise::offline::Core::hook_capacity) {
+                out_of_slots = true;
+            } else {
+                void* const target = reinterpret_cast<void*>(
+                    static_cast<std::uintptr_t>(image_base_ + desc->target_rva));
+                result = available->hook.install(
+                    target, desc->detour, {desc->expected, desc->expected_len},
+                    desc->original, &reason);
+                if (result == vise::core::EntryHookResult::ok) {
+                    uint32_t id = next_id_++;
+                    if (id == 0u)
+                        id = next_id_++;
+                    available->id = id;
+                    available->owner = owner;
+                    available->rva = desc->target_rva;
+                    ++active_count_;
+                    *out_id = id;
+                }
+            }
+        }
+
+        if (out_of_slots) {
+            log_runtime_message(VISE_LOG_WARN, "early hook refused: hook capacity reached");
+            return VISE_ERR_OUT_OF_MEMORY;
+        }
+        if (reason != nullptr) {
+            char msg[224]{};
+            std::snprintf(msg, sizeof(msg), "early hook at image+0x%llx %s: %s",
+                          static_cast<unsigned long long>(desc->target_rva),
+                          result == vise::core::EntryHookResult::ok ? "installed, but" : "refused",
+                          reason);
+            log_runtime_message(VISE_LOG_WARN, msg);
+        }
+        switch (result) {
+        case vise::core::EntryHookResult::ok:           return VISE_OK;
+        case vise::core::EntryHookResult::bad_address:  return VISE_ERR_INVALID_ARG;
+        case vise::core::EntryHookResult::bytes_differ: return VISE_ERR_NOT_FOUND;
+        case vise::core::EntryHookResult::unsupported:  return VISE_ERR_NOT_SUPPORTED;
+        case vise::core::EntryHookResult::no_memory:    return VISE_ERR_OUT_OF_MEMORY;
+        case vise::core::EntryHookResult::busy:         return VISE_ERR_UNAVAILABLE;
+        }
+        return VISE_ERR_INTERNAL;
+    }
+
+    int unregister_hook(uint32_t id, HMODULE caller) noexcept
+    {
+        if (id == 0u || caller == nullptr)
+            return VISE_ERR_NOT_FOUND;
+        std::scoped_lock lock(mutex_);
+        for (auto& slot : slots_) {
+            if (!slot.hook.installed() || slot.id != id)
+                continue;
+            if (slot.owner != caller)
+                return VISE_ERR_NOT_FOUND;
+            if (!slot.hook.uninstall())
+                return VISE_ERR_UNAVAILABLE;
+            slot.id = 0u;
+            slot.owner = nullptr;
+            slot.rva = 0u;
+            if (active_count_ > 0u)
+                --active_count_;
+            return VISE_OK;
+        }
+        return VISE_ERR_NOT_FOUND;
+    }
+
+private:
+    std::mutex mutex_{};
+    std::array<EarlyHookSlot, vise::offline::Core::hook_capacity> slots_{};
+    std::size_t active_count_ = 0u;
+    uint32_t next_id_ = 1u;
+    uint64_t image_base_ = 0u;
+    uint64_t image_size_ = 0u;
+};
+
+EarlyHookRegistry g_early_hooks{};
+
+struct EarlyHookImageGuard {
+    EarlyHookImageGuard(uint64_t base, uint64_t size) noexcept
+    {
+        g_early_hooks.set_image(base, size);
+    }
+    ~EarlyHookImageGuard() noexcept
+    {
+        g_early_hooks.clear_and_remove_all();
+    }
+    EarlyHookImageGuard(const EarlyHookImageGuard&) = delete;
+    EarlyHookImageGuard& operator=(const EarlyHookImageGuard&) = delete;
+};
 
 // Calls the vise_plugin_start_early export of the plugins that have one. Only
 // the files' export tables are read for the others.
@@ -8877,6 +9155,124 @@ private:
                 }
             }
 
+            struct ModShopAndDurabilityGuard {
+                bool active = false;
+                void teardown() noexcept
+                {
+                    if (!active)
+                        return;
+                    active = false;
+                    modshop_registry().uninstall_hooks_keep_trampoline();
+                    vise::core::vehicle_durability().shutdown();
+                    vise::core::timecycle_manager().shutdown();
+                    vise::core::weapon_tuning().shutdown();
+                }
+                ~ModShopAndDurabilityGuard() noexcept { teardown(); }
+                ModShopAndDurabilityGuard() noexcept = default;
+                ModShopAndDurabilityGuard(const ModShopAndDurabilityGuard&) = delete;
+                ModShopAndDurabilityGuard& operator=(const ModShopAndDurabilityGuard&) = delete;
+            };
+            ModShopAndDurabilityGuard modshop_durability_guard{};
+            if (matched_profile->build == "1.0.2.1" &&
+                match->identity.coff_timestamp == vise::core::kPsoModShopCoffTimestamp &&
+                match->identity.image_size >= vise::core::kPsoModShopImageSize) {
+                modshop_durability_guard.active = true;
+
+                // Scan declarative ModShop manifests and arm verified startup
+                // PSO COPY/FIX hooks BEFORE plugins/Luau and before PSO loads.
+                const std::filesystem::path early_packages_dir =
+                    vise::mod_package::packages_root_for_scripts(root_path, config.scripts_dir);
+                auto& modshop = modshop_registry();
+                const auto scan = modshop.scan_and_load(root_path, early_packages_dir);
+                for (const auto& issue : scan.issues) {
+                    log(VISE_LOG_WARN,
+                        "modshop manifest skipped ('" + issue.source + "'): " + issue.reason);
+                }
+                if (scan.loaded_mods > 0u || scan.skipped_duplicates > 0u) {
+                    log(VISE_LOG_INFO,
+                        "modshop scan: loaded=" + std::to_string(scan.loaded_mods) +
+                            ", skipped_duplicates=" + std::to_string(scan.skipped_duplicates));
+                }
+                std::string modshop_error;
+                const bool modshop_ok = modshop.install_hooks(
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base)),
+                    match->identity.image_size,
+                    match->identity.coff_timestamp,
+                    &modshop_error);
+                if (modshop_ok) {
+                    if (modshop.hooks_installed()) {
+                        log(VISE_LOG_INFO,
+                            "modshop: startup PSO COPY/FIX hooks installed (mods=" +
+                                std::to_string(scan.loaded_mods) + ")");
+                    } else {
+                        log(VISE_LOG_INFO,
+                            std::string("modshop: startup PSO hooks idle (status=") +
+                                modshop.status_string() + ", no declarative mods queued)");
+                    }
+                } else {
+                    log(VISE_LOG_WARN, "modshop: startup PSO hooks inactive: " + modshop_error);
+                }
+
+                // Bind 1.0.2.1 image bounds for VehicleDurability; hooks remain
+                // lazy with zero overhead until a mod opts into crumple rules
+                // or crash-glass / windscreen-ejection protection.
+                std::string durability_error;
+                if (vise::core::vehicle_durability().attach_game_image(
+                        static_cast<uintptr_t>(matched_base),
+                        static_cast<std::size_t>(match->identity.image_size),
+                        &log_vehicle_durability_fault,
+                        &durability_error)) {
+                    log(VISE_LOG_INFO,
+                        "vehicle durability: 1.0.2.1 sites verified (hooks lazy until opt-in)");
+                } else {
+                    log(VISE_LOG_WARN, "vehicle durability: inactive: " + durability_error);
+                }
+
+                // Bind the 1.0.2.1 atmosphere image. The NearHook on 0x00494CA0
+                // stays unarmed until a modifier or variable override opts in.
+                std::string timecycle_error;
+                auto& timecycle = vise::core::timecycle_manager();
+                if (timecycle.attach_game_image(
+                        static_cast<uintptr_t>(matched_base),
+                        static_cast<std::size_t>(match->identity.image_size),
+                        match->identity.coff_timestamp,
+                        &log_timecycle_fault,
+                        &timecycle_error)) {
+                    log(VISE_LOG_INFO,
+                        std::string("timecycle: 1.0.2.1 image verified (status=") +
+                            timecycle.status_string() + ", hook lazy until opt-in)");
+                } else {
+                    log(VISE_LOG_WARN, "timecycle: inactive: " + timecycle_error);
+                }
+                const auto tc_scan = timecycle.scan_and_load(root_path, early_packages_dir);
+                for (const auto& issue : tc_scan.issues) {
+                    log(VISE_LOG_WARN,
+                        "timecycle preset skipped ('" + issue.source + "'): " + issue.reason);
+                }
+                if (tc_scan.loaded_presets > 0u || tc_scan.skipped_duplicates > 0u ||
+                    tc_scan.skipped_disabled > 0u) {
+                    log(VISE_LOG_INFO,
+                        "timecycle scan: loaded=" + std::to_string(tc_scan.loaded_presets) +
+                            ", skipped_duplicates=" + std::to_string(tc_scan.skipped_duplicates) +
+                            ", skipped_disabled=" + std::to_string(tc_scan.skipped_disabled));
+                }
+
+                // Bind the live CWeaponInfo catalog. Reads and writes stay
+                // fault-guarded and do nothing until a script sets a field.
+                const auto weapon_status = vise::core::weapon_tuning().attach_game_image(
+                    static_cast<uintptr_t>(matched_base),
+                    static_cast<std::size_t>(match->identity.image_size),
+                    match->identity.coff_timestamp);
+                if (weapon_status == VISE_OK) {
+                    log(VISE_LOG_INFO, "weapon tuning: 1.0.2.1 catalog bound");
+                } else {
+                    log(VISE_LOG_WARN,
+                        std::string("weapon tuning: inactive: ") + vise_status_name(weapon_status));
+                }
+            }
+
+            EarlyHookImageGuard early_hook_guard(matched_base, match->identity.image_size);
+
             // The normal load below finds the same modules. With the plugin watch
             // on, plugins run from copies, so there it isn't possible.
             if (!config.enable_plugin_watch)
@@ -9357,14 +9753,19 @@ private:
                             vise::core::inspect_lmb_relay(
                                 reinterpret_cast<const void*>(find_addr),
                                 std::span<const uint8_t>(kFindEntryStock.data(), 16u), relay);
-                        if (find_stock || find_lmb) {
+                        const bool find_shared = find_exec && !find_stock && !find_lmb &&
+                            match->identity.coff_timestamp == 0x6AF783D4u &&
+                            match->identity.image_size >= 184995840u &&
+                            vise::core::GameUiHook::matches(
+                                reinterpret_cast<const void*>(find_addr), kFindEntryRva);
+                        if (find_stock || find_lmb || find_shared) {
                             text_labels_cfg = std::move(located_labels);
                             log(VISE_LOG_INFO,
                                 std::string(vise::core::text_label_set_native_name) +
                                     ": words_of/find_entry pattern bypassed (" +
                                     labels_located.error +
                                     "); using verified 1.0.2.1 find_entry at 0x037580D0" +
-                                    (find_lmb ? " (LMB relay)" : ""));
+                                    (find_lmb ? " (LMB relay)" : find_shared ? " (shared entry)" : ""));
                         } else {
                             log(VISE_LOG_WARN,
                                 std::string(vise::core::text_label_set_native_name) +
@@ -9514,16 +9915,80 @@ private:
                 }
             }
 
+            const bool title_1021 = matched_profile->build == "1.0.2.1" &&
+                                    match->identity.coff_timestamp == 0x6AF783D4u &&
+                                    match->identity.image_size >= 184995840u;
             if (!config.enable_save_blob) {
                 log(VISE_LOG_INFO, "save blob disabled by vise.ini (enable_save_blob = false)");
-            } else if (const char* refused = vise::core::install_save_blob(
-                           matched_base,
-                           [](bool warn, const char* line) {
-                               log_runtime_message(warn ? VISE_LOG_WARN : VISE_LOG_INFO, line);
-                           })) {
-                log(VISE_LOG_WARN, std::string("save blob not installed: ") + refused);
             } else {
-                log(VISE_LOG_INFO, "save blob installed (story saves carry the scripts' blobs)");
+                constexpr vise::core::SaveBlobLog save_blob_log = [](bool warn, const char* line) {
+                    log_runtime_message(warn ? VISE_LOG_WARN : VISE_LOG_INFO, line);
+                };
+                HMODULE native_module = nullptr;
+                if (title_1021) {
+                    for (const auto* name : {L"darner_native.dll", L"hustler_game.dll",
+                                             L"cointosser_native.dll", L"larpsandwich_native.dll"}) {
+                        native_module = GetModuleHandleW(name);
+                        if (native_module)
+                            break;
+                    }
+                }
+                const char* const refused = title_1021
+                    ? vise::core::install_save_blob_1021(
+                          matched_base, vise::core::save_blob_title_functions_1021,
+                          GetModuleHandleW(nullptr), native_module, save_blob_log)
+                    : vise::core::install_save_blob(matched_base, save_blob_log);
+                if (refused) {
+                    log(VISE_LOG_WARN, std::string("save blob not installed: ") + refused);
+                } else if (vise::core::save_blob_installed()) {
+                    log(VISE_LOG_INFO, "save blob installed (story saves carry the scripts' blobs)");
+                } else {
+                    log(VISE_LOG_INFO, "save blob: waiting for the runner's own save functions");
+                }
+            }
+
+            if (title_1021) {
+                const auto matches = [&](uint32_t rva, std::span<const uint8_t> bytes) {
+                    const auto address = static_cast<uintptr_t>(matched_base + rva);
+                    return is_exec_in_image_bounds(address, matched_base, match->identity.image_size) &&
+                           code_bytes_match(reinterpret_cast<const void*>(address), bytes);
+                };
+                constexpr std::array<uint8_t, 23> fit_entry = {
+                    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
+                    0x48, 0x83, 0xEC, 0x78, 0x0F, 0xB6, 0x81, 0xFA, 0x00, 0x00, 0x00};
+                std::string refused = "vehicle fit prologue or call mismatch";
+                if (matches(0x04AAD3A0u, fit_entry) &&
+                    matches(vise::core::vehicle_fit_call_rva_1021, vise::core::vehicle_fit_call_1021) &&
+                    vise::core::install_vehicle_fit_guard(
+                        reinterpret_cast<void*>(static_cast<std::uintptr_t>(
+                            matched_base + vise::core::vehicle_fit_call_rva_1021)),
+                        vise::core::vehicle_fit_call_1021, &refused)) {
+                    log(VISE_LOG_INFO,
+                        "vehicle search guard installed (a vehicle without all its parts counts "
+                        "as one that does not fit)");
+                } else {
+                    log(VISE_LOG_WARN, "vehicle search guard not installed: " + refused);
+                }
+
+                // PED::IS_PED_ON_FOOT (+0x4BD12C4 -> +0x2144AF0) is a separate
+                // path. Keep the native's normal epilogue even during despawn.
+                constexpr std::array<uint8_t, 5> predicate_call{0xE8, 0x27, 0x38, 0x57, 0xFD};
+                constexpr std::array<uint8_t, 5> component_call{0xE8, 0xB3, 0xC5, 0xC5, 0x02};
+                constexpr std::array<uint8_t, 12> component_entry{
+                    0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00};
+                constexpr std::array<uint8_t, 18> component_test{
+                    0xF6, 0x80, 0xC0, 0x03, 0x00, 0x00, 0x04, 0x75, 0x12,
+                    0x89, 0xF0, 0x48, 0x83, 0xC4, 0x28, 0x5F, 0x5E, 0xC3};
+                refused = "ped component lookup or test mismatch";
+                if (matches(0x04BD12C4u, predicate_call) && matches(0x04DA10F0u, component_entry) &&
+                    matches(0x02144B38u, component_call) && matches(0x02144B3Du, component_test) &&
+                    vise::core::install_ped_component_guard(
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base + 0x02144B38u)),
+                        component_call, &refused)) {
+                    log(VISE_LOG_INFO, "IS_PED_ON_FOOT component guard installed");
+                } else {
+                    log(VISE_LOG_WARN, "IS_PED_ON_FOOT component guard not installed: " + refused);
+                }
             }
 
             // VISE::_SHOW_HINT, the game's own hint box: offered only when the
@@ -10115,9 +10580,11 @@ private:
                     if (!active)
                         return;
                     active = false;
+                    vise::core::shutdown_vehicle_kits();
                     vise::core::shutdown_native_counter();
                     vise::core::shutdown_native_store();
                     vise::core::shutdown_native_items();
+                    vise::core::shutdown_vehicle_shop_event();
                     vise::core::restore_native_clothing_arrays(discard);
                 }
                 ~NativeClothingTeardown() {
@@ -10181,6 +10648,14 @@ private:
                             }) == VISE_OK) {
                         log(VISE_LOG_INFO, "VISE::_ITEM_COST_SET / _ITEM_COST_CLEAR / _STORE_ITEM_ADD / _ITEM_SET_ADD_TO_NODE / _STORE_ITEM_INFO ready");
                     }
+                    if (vise::core::register_vehicle_kits(
+                            native_registry, static_cast<uintptr_t>(matched_base),
+                            match->identity.image_size, &has_valid_title_thread_tls,
+                            [](bool warn, const char* line) {
+                                log_runtime_message(warn ? VISE_LOG_WARN : VISE_LOG_INFO, line);
+                            }) == VISE_OK) {
+                        log(VISE_LOG_INFO, "VISE::_VEHICLE_KIT_ADD ready");
+                    }
                     if (vise::core::register_native_counter(
                             native_registry, static_cast<uintptr_t>(matched_base),
                             match->identity.image_size, &has_valid_title_thread_tls,
@@ -10190,6 +10665,14 @@ private:
                         log(VISE_LOG_INFO, "VISE::_STORE_RACKS_WATCH / _STORE_COUNTER_OPEN ready");
                     }
                 }
+            }
+            if (matched_profile->build == "1.0.2.1") {
+                vise::core::start_vehicle_shop_event(
+                    static_cast<uintptr_t>(matched_base), match->identity.image_size,
+                    &has_valid_title_thread_tls, []() noexcept { return g_active_script_thread != 0u; },
+                    [](bool warn, const char* line) {
+                        log_runtime_message(warn ? VISE_LOG_WARN : VISE_LOG_INFO, line);
+                    });
             }
 
             const bool story_build = matched_profile->build == "1.0.2.1";
@@ -10209,98 +10692,88 @@ private:
                 game_ui_scripts_dir, game_ui_packages_dir, &native_registry,
                 &has_valid_title_thread_tls,
                 &has_valid_title_script, &log_game_ui_message, nullptr, game_ui_hud_verified,
-                game_ui_hud_missing, config.min_log_level);
+                game_ui_hud_missing, config.min_log_level, match->identity.coff_timestamp);
 
-            // Game UI detours: every entry pattern below is a complete, non-RIP-relative
-            // x86-64 prologue verified for 1.0.2.1.
-            static vise::core::InlineHook text_lookup_hook{};
-            vise::core::InlineHook button_event_hook{};
+            // Game UI detours: only verified 1.0.2.1 sites may share an entry.
+            static vise::core::GameUiHook text_lookup_hook{};
+            vise::core::GameUiHook button_event_hook{};
+            vise::core::GameUiHook alert_tick_hook{};
             vise::core::InlineHook radio_parser_hook{};
-            vise::core::InlineHook asset_override_hook{};
-            vise::core::InlineHook picture_ready_hook{};
-            vise::core::InlineHook picture_size_hook{};
-            vise::core::JumpHook pause_parse_hook{};
-            vise::core::JumpHook pause_attach_hook{};
-            vise::core::JumpHook pause_send_hook{};
-            vise::core::JumpHook pause_route_hook{};
-            vise::core::InlineHook settings_count_hook{};
-            static vise::core::InlineHook settings_change_hook{};
-            vise::core::NearHook phone_register_hook{};
-            vise::core::NearHook phone_unregister_hook{};
-            vise::core::NearHook phone_field_hook{};
-            vise::core::NearHook phone_cleared_hook{};
-            vise::core::NearHook phone_text_hook{};
-            vise::core::NearHook phone_contact_peek_hook{};
-            vise::core::JumpHook phone_flow_hook{};
-            vise::core::InlineHook phone_item_source_hook{};
+            vise::core::GameUiHook asset_override_hook{};
+            vise::core::GameUiHook picture_ready_hook{};
+            vise::core::GameUiHook picture_size_hook{};
+            vise::core::GameUiHook pause_parse_hook{};
+            vise::core::GameUiHook pause_attach_hook{};
+            vise::core::GameUiHook pause_send_hook{};
+            vise::core::GameUiHook pause_route_hook{};
+            vise::core::GameUiHook settings_count_hook{};
+            static vise::core::GameUiHook settings_change_hook{};
+            vise::core::GameUiHook phone_register_hook{};
+            vise::core::GameUiHook phone_unregister_hook{};
+            vise::core::GameUiHook phone_field_hook{};
+            vise::core::GameUiHook phone_cleared_hook{};
+            vise::core::GameUiHook phone_text_hook{};
+            vise::core::GameUiHook phone_contact_peek_hook{};
+            vise::core::GameUiHook phone_flow_hook{};
+            vise::core::GameUiHook phone_item_source_hook{};
             vise::core::InlineHook phone_focus_pick_hook{};
             vise::core::JumpHook map_search_hook{};
             vise::core::CallHook map_style_test_hook{};
             vise::core::JumpHook map_sprite_lookup_hook{};
             vise::core::JumpHook map_sprite_set_hook{};
-            vise::core::JumpHook map_cat_setter_hook{};
+            vise::core::GameUiHook map_cat_setter_hook{};
             vise::core::CallHook map_cat_test_hooks[2]{};
             vise::core::CallHook map_row_first_search_hooks[3]{};
             vise::core::CallHook map_row_second_search_hook{};
             vise::core::CallHook map_row_record_search_hook{};
             vise::core::CallHook map_row_push_hook{};
             vise::core::CallHook map_row_colour_hook{};
-            vise::core::NearHook map_row_register_type_hook{};
-            vise::core::JumpHook map_row_event_deliver_hook{};
+            vise::core::GameUiHook map_row_register_type_hook{};
+            vise::core::GameUiHook map_row_event_deliver_hook{};
             vise::core::CallHook map_row_invoke_hook{};
             bool text_hook_ok = false;
             bool button_hook_ok = false;
             bool override_ok = false;
             bool radio_ok = false;
             bool phone_ok = false;
-            if (g_game_ui.page_symbols_ok) {
-                constexpr std::array<uint8_t, 16> text_prologue = {
-                    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
-                    0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x78,
-                };
-                constexpr std::array<uint8_t, 16> button_prologue = {
-                    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
-                    0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38,
-                };
+            // Text is independent of the alert manager. A rejected page
+            // function must not disable phone events, settings and map rows.
+            const auto install_ui = [matched_base, title_1021](vise::core::GameUiHook& hook,
+                    uint32_t rva, auto handler, std::atomic<void*>& original, std::string& error) {
+                if (!title_1021) {
+                    error = "unsupported UI image";
+                    return false;
+                }
+                return hook.install(reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base + rva)),
+                                    rva, reinterpret_cast<void*>(handler), original, error);
+            };
+            if (title_1021) {
                 std::string hook_error;
                 if (config.game_ui_text) {
-                    auto& text_trampoline = vise::core::game_ui_text_original();
-                    void* const text_target = reinterpret_cast<void*>(
-                        static_cast<uintptr_t>(matched_base + 0x37580D0u));
-                    const bool text_stock = text_lookup_hook.install(
-                        text_target,
-                        reinterpret_cast<void*>(&vise::core::game_ui_text_lookup),
-                        text_prologue, text_prologue.size(), &hook_error, &text_trampoline);
-                    const bool text_chained = !text_stock && text_lookup_hook.install_lmb_relay(
-                        text_target,
-                        reinterpret_cast<void*>(&vise::core::game_ui_text_lookup),
-                        text_prologue, &hook_error, &text_trampoline);
-                    if (text_stock || text_chained) {
-                        text_hook_ok = true;
-                        log(VISE_LOG_INFO, text_chained
-                            ? "game ui: text lookup hook chained in front of LMB relay"
-                            : "game ui: text lookup hook installed");
-                    } else {
+                    text_hook_ok = install_ui(text_lookup_hook, 0x37580D0u,
+                        &vise::core::game_ui_text_lookup, vise::core::game_ui_text_original(), hook_error);
+                    if (text_hook_ok)
+                        log(VISE_LOG_INFO, "game ui: text lookup hook installed (entry preserved)");
+                    else
                         log(VISE_LOG_WARN, "game ui: text lookup hook not installed: " + hook_error);
-                    }
                 } else {
                     log(VISE_LOG_INFO,
                         "game ui: text lookup hook skipped by vise.ini (game_ui_text = false)");
                 }
-                hook_error.clear();
-                std::atomic<void*> button_trampoline{nullptr};
-                if (button_event_hook.install(
-                        reinterpret_cast<void*>(static_cast<uintptr_t>(
-                            matched_base + 0x2358620u)),
-                        reinterpret_cast<void*>(&vise::core::game_ui_button_event),
-                        button_prologue, button_prologue.size(), &hook_error,
-                        &button_trampoline)) {
-                    vise::core::game_ui_button_hook_install(button_trampoline.load());
-                    button_hook_ok = true;
-                    log(VISE_LOG_INFO, "game ui: alert button hook installed");
-                } else {
-                    log(VISE_LOG_WARN,
-                        "game ui: alert button hook not installed: " + hook_error);
+                if (g_game_ui.page_symbols_ok) {
+                    button_hook_ok = install_ui(button_event_hook, 0x2358620u,
+                        &vise::core::game_ui_button_event, vise::core::game_ui_button_original(), hook_error);
+                    if (button_hook_ok)
+                        log(VISE_LOG_INFO, "game ui: alert button hook installed");
+                    else
+                        log(VISE_LOG_WARN, "game ui: alert button hook not installed: " + hook_error);
+                }
+                if (g_game_ui.page_tick_symbol_ok) {
+                    if (install_ui(alert_tick_hook, 0xCAC2C0u, &vise::core::game_ui_alert_tick,
+                                   vise::core::game_ui_alert_tick_original(), hook_error))
+                        log(VISE_LOG_INFO, "game ui: alert tick hook installed");
+                    else
+                        log(VISE_LOG_WARN, "game ui: alert tick hook not installed: " + hook_error);
                 }
             }
             vise::core::game_ui_set_text_ready(g_game_ui, text_hook_ok);
@@ -10315,46 +10788,15 @@ private:
 
             if (g_game_ui.pause_symbols_ok && g_game_ui.page_ready) {
                 auto& tr = vise::core::game_ui_pause_trampolines();
-                constexpr std::array<uint8_t, 19> parse_prologue = {
-                    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56,
-                    0x57, 0x53, 0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00,
-                };
-                constexpr std::array<uint8_t, 18> attach_prologue = {
-                    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83,
-                    0xEC, 0x50, 0x80, 0xB9, 0x7E, 0x01, 0x00, 0x00, 0x00,
-                };
-                constexpr std::array<uint8_t, 15> send_prologue = {
-                    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B,
-                    0x01, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCF,
-                };
-                constexpr std::array<uint8_t, 16> route_prologue = {
-                    0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48,
-                    0x89, 0xCF, 0x48, 0x89, 0xD6, 0x8B, 0x49, 0x1C,
-                };
                 std::string hook_error;
-                const auto at = [matched_base](uint32_t rva) {
-                    return reinterpret_cast<void*>(
-                        static_cast<uintptr_t>(matched_base + rva));
-                };
-                const bool parse_ok = pause_parse_hook.install(
-                    at(0x4062610u),
-                    reinterpret_cast<void*>(&vise::core::game_ui_pause_parse_array),
-                    parse_prologue, 5u, std::nullopt, &hook_error, &tr.parse);
-                hook_error.clear();
-                const bool attach_ok = parse_ok && pause_attach_hook.install(
-                    at(0x57E5AB0u),
-                    reinterpret_cast<void*>(&vise::core::game_ui_pause_attach), attach_prologue,
-                    5u, std::nullopt, &hook_error, &tr.attach);
-                hook_error.clear();
-                const bool send_ok = attach_ok && pause_send_hook.install(
-                    at(0x591110u),
-                    reinterpret_cast<void*>(&vise::core::game_ui_pause_send), send_prologue,
-                    6u, std::nullopt, &hook_error, &tr.send);
-                hook_error.clear();
-                const bool route_ok = send_ok && pause_route_hook.install(
-                    at(0x22BEE30u),
-                    reinterpret_cast<void*>(&vise::core::game_ui_pause_route), route_prologue,
-                    7u, std::nullopt, &hook_error, &tr.route);
+                const bool parse_ok = install_ui(pause_parse_hook, 0x4062610u,
+                    &vise::core::game_ui_pause_parse_array, tr.parse, hook_error);
+                const bool attach_ok = parse_ok && install_ui(pause_attach_hook, 0x57E5AB0u,
+                    &vise::core::game_ui_pause_attach, tr.attach, hook_error);
+                const bool send_ok = attach_ok && install_ui(pause_send_hook, 0x591110u,
+                    &vise::core::game_ui_pause_send, tr.send, hook_error);
+                const bool route_ok = send_ok && install_ui(pause_route_hook, 0x22BEE30u,
+                    &vise::core::game_ui_pause_route, tr.route, hook_error);
                 if (parse_ok && attach_ok && send_ok && route_ok) {
                     vise::core::game_ui_set_pause_ready(g_game_ui, true);
                     log(VISE_LOG_INFO, "game ui pause rows: ready (four detours installed)");
@@ -10371,41 +10813,16 @@ private:
                                    (g_game_ui.pause_ready ? "ready" : "unavailable"));
 
             if (g_game_ui.settings_symbols_ok && text_hook_ok) {
-                constexpr std::array<uint8_t, 19> count_prologue = {
-                    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48,
-                    0x89, 0xCF, 0x48, 0x8B, 0x89, 0x20, 0x02, 0x00, 0x00,
-                };
-                constexpr std::array<uint8_t, 19> change_prologue = {
-                    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57,
-                    0x55, 0x53, 0x48, 0x81, 0xEC, 0x38, 0x07, 0x00, 0x00,
-                };
                 std::string hook_error;
-                auto& count_trampoline = vise::core::game_ui_settings_count_original();
                 auto& change_trampoline = vise::core::game_ui_settings_change_original();
-                const auto at = [matched_base](uint32_t rva) {
-                    return reinterpret_cast<void*>(
-                        static_cast<uintptr_t>(matched_base + rva));
-                };
-                const bool count_ok = settings_count_hook.install(
-                    at(0x239E0A0u),
-                    reinterpret_cast<void*>(&vise::core::game_ui_settings_section_count),
-                    count_prologue, count_prologue.size(), &hook_error, &count_trampoline);
-                hook_error.clear();
-                const bool change_stock = count_ok && settings_change_hook.install(
-                    at(0x23A7A20u),
-                    reinterpret_cast<void*>(&vise::core::game_ui_settings_value_change),
-                    change_prologue, change_prologue.size(), &hook_error, &change_trampoline);
-                const bool change_chained = count_ok && !change_stock &&
-                    settings_change_hook.install_lmb_relay(
-                        at(0x23A7A20u),
-                        reinterpret_cast<void*>(&vise::core::game_ui_settings_value_change),
-                        change_prologue, &hook_error, &change_trampoline);
-                const bool change_ok = change_stock || change_chained;
+                const bool count_ok = install_ui(settings_count_hook, 0x239E0A0u,
+                    &vise::core::game_ui_settings_section_count,
+                    vise::core::game_ui_settings_count_original(), hook_error);
+                const bool change_ok = count_ok && install_ui(settings_change_hook, 0x23A7A20u,
+                    &vise::core::game_ui_settings_value_change, change_trampoline, hook_error);
                 if (count_ok && change_ok) {
                     g_game_ui.game.settings_value_change = reinterpret_cast<void (*)(void*, void*)>(
                         change_trampoline.load(std::memory_order_acquire));
-                    if (change_chained)
-                        log(VISE_LOG_INFO, "game ui: settings change hook chained in front of LMB relay");
                     vise::core::game_ui_set_settings_ready(g_game_ui, true);
                     log(VISE_LOG_INFO, "game ui settings rows: ready (two detours installed)");
                 } else {
@@ -10418,34 +10835,15 @@ private:
             log(VISE_LOG_INFO, std::string("game ui settings rows: ") +
                                    (g_game_ui.settings_ready ? "ready" : "unavailable"));
 
-            if (g_game_ui.picture_ready && g_game_ui.picture_override_symbols_ok) {
-                constexpr std::array<uint8_t, 15> asset_prologue = {
-                    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC,
-                    0x58, 0x48, 0x89, 0xCF, 0x4C, 0x89, 0xC1,
-                };
-                constexpr std::array<uint8_t, 19> ready_prologue = {
-                    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57,
-                    0x53, 0x48, 0x83, 0xEC, 0x30, 0x4C, 0x8B, 0x79, 0x08,
-                };
-                constexpr std::array<uint8_t, 15> size_prologue = {
-                    0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0xC7,
-                    0x01, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xD2,
-                };
-                const auto at = [matched_base](uint32_t rva) {
-                    return reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base + rva));
-                };
+            if (title_1021 && g_game_ui.picture_ready && g_game_ui.picture_override_symbols_ok) {
                 auto& originals = vise::core::game_ui_picture_trampolines();
                 std::string hook_error;
-                const bool asset_ok = asset_override_hook.install(
-                    at(0x4037A10u),
-                    reinterpret_cast<void*>(&vise::core::game_ui_asset_override),
-                    asset_prologue, asset_prologue.size(), &hook_error, &originals.asset);
-                const bool ready_ok = asset_ok && picture_ready_hook.install(
-                    at(0x13B8A20u), reinterpret_cast<void*>(&vise::core::game_ui_picture_ready),
-                    ready_prologue, ready_prologue.size(), &hook_error, &originals.ready);
-                override_ok = ready_ok && picture_size_hook.install(
-                    at(0x15BE960u), reinterpret_cast<void*>(&vise::core::game_ui_picture_size),
-                    size_prologue, size_prologue.size(), &hook_error, &originals.size);
+                const bool asset_ok = install_ui(asset_override_hook, 0x4037A10u,
+                        &vise::core::game_ui_asset_override, originals.asset, hook_error);
+                const bool ready_ok = asset_ok && install_ui(picture_ready_hook, 0x13B8A20u,
+                        &vise::core::game_ui_picture_ready, originals.ready, hook_error);
+                override_ok = ready_ok && install_ui(picture_size_hook, 0x15BE960u,
+                        &vise::core::game_ui_picture_size, originals.size, hook_error);
                 if (override_ok) {
                     log(VISE_LOG_INFO,
                         "game ui: picture asset override and image gates installed");
@@ -10491,75 +10889,25 @@ private:
             // heap. Watch the binding commands that name the home object and
             // the script's own wallpaper notification; the writer runs only
             // inside the grid fill window (M1) under the fault guard.
-            // The hook prologues must end on whole instructions. The symbol
-            // checks use shorter prefixes (they end inside the final `js`), so
-            // the hook lengths below include the full `js rel8`/`js rel32`.
             const bool enable_phone_hooks = config.game_ui_phone;
             if (!enable_phone_hooks) {
                 log(VISE_LOG_INFO,
                     "game ui: phone hooks skipped by vise.ini (game_ui_phone = false)");
             }
             if (enable_phone_hooks && g_game_ui.phone_symbols_ok) {
-                constexpr std::array<uint8_t, 18> register_prologue = {
-                    0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48,
-                    0x89, 0xCE, 0x0F, 0x88, 0x89, 0x00, 0x00, 0x00,
-                };
-                constexpr std::array<uint8_t, 14> unregister_prologue = {
-                    0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10,
-                    0x00, 0x48, 0x89, 0xCE, 0x78, 0x7F,
-                };
-                constexpr std::array<uint8_t, 15> field_prologue = {
-                    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79,
-                    0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x28,
-                };
-                constexpr std::array<uint8_t, 15> cleared_prologue = {
-                    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79,
-                    0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x28,
-                };
-                constexpr std::array<uint8_t, 16> phone_text_prologue = {
-                    0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83,
-                    0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x44,
-                };
                 std::string hook_error;
-                std::atomic<void*> register_trampoline{nullptr};
-                std::atomic<void*> unregister_trampoline{nullptr};
-                std::atomic<void*> field_trampoline{nullptr};
-                std::atomic<void*> cleared_trampoline{nullptr};
-                std::atomic<void*> text_trampoline{nullptr};
-                const bool register_ok = phone_register_hook.install(
-                    reinterpret_cast<void*>(
-                        static_cast<uintptr_t>(matched_base + 0x44CCEE0u)),
-                    reinterpret_cast<void*>(&vise::core::game_ui_phone_register_object),
-                    nullptr, register_prologue, 5u, &hook_error, &register_trampoline);
-                hook_error.clear();
-                const bool unregister_ok = register_ok && phone_unregister_hook.install(
-                    reinterpret_cast<void*>(
-                        static_cast<uintptr_t>(matched_base + 0x44CE460u)),
-                    reinterpret_cast<void*>(&vise::core::game_ui_phone_unregister_object),
-                    nullptr, unregister_prologue, 5u, &hook_error, &unregister_trampoline);
-                hook_error.clear();
-                const bool field_ok = unregister_ok && phone_field_hook.install(
-                    reinterpret_cast<void*>(
-                        static_cast<uintptr_t>(matched_base + 0x44CC9A0u)),
-                    reinterpret_cast<void*>(&vise::core::game_ui_phone_field_changed),
-                    nullptr, field_prologue, 6u, &hook_error, &field_trampoline);
-                hook_error.clear();
-                const bool cleared_ok = field_ok && phone_cleared_hook.install(
-                    reinterpret_cast<void*>(
-                        static_cast<uintptr_t>(matched_base + 0x44CC860u)),
-                    reinterpret_cast<void*>(&vise::core::game_ui_phone_array_cleared),
-                    nullptr, cleared_prologue, 6u, &hook_error, &cleared_trampoline);
-                hook_error.clear();
-                const bool text_ok = cleared_ok && phone_text_hook.install(
-                    reinterpret_cast<void*>(
-                        static_cast<uintptr_t>(matched_base + 0x37589B0u)),
-                    reinterpret_cast<void*>(&vise::core::game_ui_phone_text_created),
-                    nullptr, phone_text_prologue, 7u, &hook_error, &text_trampoline);
-                if (register_ok && unregister_ok && field_ok && cleared_ok && text_ok) {
-                    vise::core::game_ui_phone_hook_install(
-                        register_trampoline.load(), unregister_trampoline.load(),
-                        field_trampoline.load(), cleared_trampoline.load(),
-                        text_trampoline.load());
+                auto& tr = vise::core::game_ui_phone_trampolines();
+                const bool register_ok = install_ui(phone_register_hook, 0x44CCEE0u,
+                    &vise::core::game_ui_phone_register_object, tr.register_object, hook_error);
+                const bool unregister_ok = register_ok && install_ui(phone_unregister_hook, 0x44CE460u,
+                    &vise::core::game_ui_phone_unregister_object, tr.unregister_object, hook_error);
+                const bool field_ok = unregister_ok && install_ui(phone_field_hook, 0x44CC9A0u,
+                    &vise::core::game_ui_phone_field_changed, tr.field, hook_error);
+                const bool cleared_ok = field_ok && install_ui(phone_cleared_hook, 0x44CC860u,
+                    &vise::core::game_ui_phone_array_cleared, tr.cleared, hook_error);
+                const bool text_ok = cleared_ok && install_ui(phone_text_hook, 0x37589B0u,
+                    &vise::core::game_ui_phone_text_created, tr.text, hook_error);
+                if (text_ok) {
                     phone_ok = true;
                     log(VISE_LOG_INFO, "game ui: phone home and grid hooks installed");
                 } else {
@@ -10583,50 +10931,30 @@ private:
             bool peek_hook_ok = false;
             if (phone_ok && text_hook_ok &&
                 (g_game_ui.phone_contact_symbols_ok || g_game_ui.phone_event_symbols_ok)) {
-                constexpr std::array<uint8_t, 15> peek_prologue = {
-                    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79,
-                    0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x35,
-                };
                 static std::atomic<void*> peek_trampoline{nullptr};
                 std::string hook_error;
-                peek_hook_ok = phone_contact_peek_hook.install(
-                    reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base + 0x44CCBA0u)),
-                    reinterpret_cast<void*>(&vise::core::game_ui_phone_peek_message),
-                    &peek_trampoline, peek_prologue, 13u, &hook_error, &peek_trampoline);
+                peek_hook_ok = install_ui(phone_contact_peek_hook, 0x44CCBA0u,
+                    &vise::core::game_ui_phone_peek_message, peek_trampoline, hook_error);
                 if (!peek_hook_ok)
                     log(VISE_LOG_WARN, "game ui: phone peek hook not installed: " + hook_error);
             }
             vise::core::game_ui_set_phone_events_ready(g_game_ui, peek_hook_ok);
             vise::core::game_ui_set_phone_contacts_ready(g_game_ui, peek_hook_ok);
             if (peek_hook_ok && g_game_ui.phone_contacts_ready.load() && g_game_ui.phone_flow_symbols_ok) {
-                // Keep RCX (flow) and EDX (entry). Move through sub rsp,20h,
-                // stopping before the relative call at +0x0C.
-                constexpr std::array<uint8_t, 19> prologue = {
-                    0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x89, 0xD6, 0x48,
-                    0x89, 0xCF, 0xE8, 0x9F, 0xF4, 0x42, 0xFC, 0x84, 0xC0,
-                };
                 std::string hook_error;
-                if (phone_flow_hook.install(
-                        reinterpret_cast<void*>(matched_base + vise::core::phone_flow_start_rva),
-                        reinterpret_cast<void*>(&vise::core::game_ui_phone_flow_start),
-                        prologue, 7u, std::nullopt, &hook_error,
-                        &vise::core::game_ui_phone_flow_original()))
+                if (install_ui(phone_flow_hook, vise::core::phone_flow_start_rva,
+                               &vise::core::game_ui_phone_flow_start,
+                               vise::core::game_ui_phone_flow_original(), hook_error))
                     log(VISE_LOG_INFO, "game ui: phone flow hook installed");
                 else
                     log(VISE_LOG_WARN, "game ui: phone flow hook not installed: " + hook_error);
             }
             bool item_source_hook_ok = false;
             if (phone_ok && peek_hook_ok && g_game_ui.phone_item_source_symbols_ok) {
-                constexpr std::array<uint8_t, 18> item_source_prologue = {
-                    0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xF8, 0x00,
-                    0x00, 0x00, 0x83, 0xB9, 0x38, 0x01, 0x00, 0x00, 0x00,
-                };
                 std::string hook_error;
-                item_source_hook_ok = phone_item_source_hook.install(
-                    reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base + 0x023039C0u)),
-                    reinterpret_cast<void*>(&vise::core::game_ui_phone_item_source_request),
-                    item_source_prologue, item_source_prologue.size(), &hook_error,
-                    &vise::core::game_ui_phone_item_source_original());
+                item_source_hook_ok = install_ui(phone_item_source_hook, 0x023039C0u,
+                    &vise::core::game_ui_phone_item_source_request,
+                    vise::core::game_ui_phone_item_source_original(), hook_error);
                 if (item_source_hook_ok) {
                     log(VISE_LOG_INFO, "game ui: phone item source hook installed");
                 } else {
@@ -10801,9 +11129,6 @@ private:
             bool map_row_colour_ok = false;
             if (map_ok && phone_ok && text_hook_ok && g_game_ui.map_rows_symbols_ok) {
                 auto& tr = vise::core::game_ui_map_row_trampolines();
-                constexpr std::array<uint8_t, 10> cat_setter_prologue = {
-                    0x56, 0x57, 0x53, 0x4C, 0x8B, 0x0D, 0x3E, 0x1B, 0x64, 0x06,
-                };
                 constexpr std::array<uint8_t, 5> cat_test_0_call = {
                     0xE8, 0xE3, 0xB4, 0xC6, 0xFA,
                 };
@@ -10828,13 +11153,6 @@ private:
                 constexpr std::array<uint8_t, 5> push_call = {
                     0xE8, 0xFD, 0x52, 0xC8, 0xFE,
                 };
-                constexpr std::array<uint8_t, 18> register_type_prologue = {
-                    0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00,
-                    0x48, 0x89, 0xCE, 0x0F, 0x88, 0x8C, 0x00, 0x00, 0x00,
-                };
-                constexpr std::array<uint8_t, 10> event_deliver_prologue = {
-                    0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xF0, 0x00, 0x00, 0x00,
-                };
                 constexpr std::array<uint8_t, 5> invoke_call = {
                     0xE8, 0x49, 0x7B, 0x87, 0xFE,
                 };
@@ -10845,11 +11163,8 @@ private:
                     return reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base + rva));
                 };
                 std::string hook_error;
-                const bool ok1 = map_cat_setter_hook.install(
-                    addr(0x1586310u),
-                    reinterpret_cast<void*>(&vise::core::game_ui_map_cat_set),
-                    cat_setter_prologue, 10u, vise::core::JumpHook::RipRelative{3u, 7u},
-                    &hook_error, &tr.cat_setter);
+                const bool ok1 = install_ui(map_cat_setter_hook, 0x1586310u,
+                    &vise::core::game_ui_map_cat_set, tr.cat_setter, hook_error);
                 const bool ok2 = ok1 && map_cat_test_hooks[0].install(
                     addr(0x556AE58u),
                     reinterpret_cast<void*>(&vise::core::game_ui_map_cat_shown_0),
@@ -10882,14 +11197,10 @@ private:
                     addr(0x3E9590Eu),
                     reinterpret_cast<void*>(&vise::core::game_ui_map_row_push),
                     push_call, tr.push, &hook_error);
-                const bool ok10 = ok9 && map_row_register_type_hook.install(
-                    addr(0x44CD140u),
-                    reinterpret_cast<void*>(&vise::core::game_ui_map_row_register_type),
-                    nullptr, register_type_prologue, 5u, &hook_error, &tr.register_type);
-                const bool ok11 = ok10 && map_row_event_deliver_hook.install(
-                    addr(0xB449B0u),
-                    reinterpret_cast<void*>(&vise::core::game_ui_map_row_event_deliver),
-                    event_deliver_prologue, 10u, std::nullopt, &hook_error, &tr.event_deliver);
+                const bool ok10 = ok9 && install_ui(map_row_register_type_hook, 0x44CD140u,
+                    &vise::core::game_ui_map_row_register_type, tr.register_type, hook_error);
+                const bool ok11 = ok10 && install_ui(map_row_event_deliver_hook, 0xB449B0u,
+                    &vise::core::game_ui_map_row_event_deliver, tr.event_deliver, hook_error);
                 const bool ok12 = ok11 && map_row_invoke_hook.install(
                     addr(0x2303B62u),
                     reinterpret_cast<void*>(&vise::core::game_ui_map_row_invoke),
@@ -11426,6 +11737,7 @@ private:
                 g_script_bridge.story.store(story_build ? &story_state : nullptr,
                                             std::memory_order_release);
                 g_script_bridge.text_labels = text_labels_offered ? &text_labels_state : nullptr;
+                g_script_bridge.modshop_labels_applied.store(false, std::memory_order_release);
                 g_script_bridge.image_base = matched_base;
                 g_script_bridge.image_size = match->identity.image_size;
                 g_script_bridge.scheduler.reset(tick_interval);
@@ -11509,6 +11821,7 @@ private:
                     g_script_bridge.core = nullptr;
                     g_script_bridge.story.store(nullptr, std::memory_order_release);
                     g_script_bridge.text_labels = nullptr;
+                    g_script_bridge.modshop_labels_applied.store(false, std::memory_order_release);
                     log(VISE_LOG_WARN,
                         "script-thread inline hook skipped (" + hook_error +
                             "); using worker tick loop");
@@ -12074,7 +12387,12 @@ private:
                         std::filesystem::is_directory(packages_dir, packages_ec) && !packages_ec;
                     if (scripts_ready || packages_ready) {
                         const std::string utf8_scripts_dir = path_to_utf8(scripts_dir);
-                        const vise_status_t watch_status = watch_dir(vise::view(utf8_scripts_dir));
+                        const auto watch_with_root =
+                            manager.find_loaded_symbol<vise_luau_watch_directory_with_root_fn>(
+                                "vise_luau_watch_directory_with_root", "vise-luau.asi");
+                        const vise_status_t watch_status = watch_with_root && root_path.is_absolute()
+                            ? watch_with_root(vise::view(utf8_scripts_dir), vise::view(path_to_utf8(root_path)))
+                            : watch_dir(vise::view(utf8_scripts_dir));
                         if (watch_status == VISE_OK) {
                             g_luau_watch_active.store(1u, std::memory_order_relaxed);
                             log(VISE_LOG_INFO,
@@ -12164,7 +12482,7 @@ private:
                 overlay_cfg.use_default_window = false;
                 overlay_cfg.frame_gen_compat = config.frame_gen_compat;
                 overlay_cfg.in_process_overlay_required =
-                    core.pause_entry_count() > 0u ||
+                    vise::core::frame_gen_pause_overlay_required(core.pause_entry_count(), vise_menu_loaded) ||
                     vise::core::frame_gen_overlay_required(manager.has_vicehook_plugins(),
                         core.hud_count(), vicehook_hud_callbacks, core.ui_count());
                 if (overlay_cfg.frame_gen_compat == vise::core::FrameGenCompatMode::automatic &&
@@ -12255,8 +12573,9 @@ private:
                     }
                     if (core.pause_plugins_open()) {
                         const auto draw = vise::core::make_public_overlay_draw_api(&overlay);
-                        core.render_pause_plugins(draw, vise::core::sample_pause_input(draw),
-                                                  GetTickCount64());
+                        core.render_pause_plugins(
+                            draw, vise::core::sample_pause_input(draw, g_game_ui.image_base),
+                            GetTickCount64());
                     }
                 });
                 overlay_hud_active_ctx.overlay = &overlay;
@@ -12271,7 +12590,7 @@ private:
                 vise::core::external_hud_buffer().set_mode(vise::core::ExternalHudMode::standby);
                 external_hud_host().attach(&core, luau_ui_bound, luau_dispatch_ui,
                                            overlay_hud_active_ctx.luau_has_ui_handlers,
-                                           vicehook_hud_callbacks);
+                                           vicehook_hud_callbacks, g_game_ui.image_base);
                 overlay.set_hud_active_fn(
                     [](void* raw) noexcept -> bool {
                         auto* const ctx = static_cast<OverlayHudActiveCtx*>(raw);
@@ -12766,6 +13085,7 @@ private:
             (void)pause_send_hook.uninstall();
             (void)pause_attach_hook.uninstall();
             (void)pause_parse_hook.uninstall();
+            (void)alert_tick_hook.uninstall();
             (void)button_event_hook.uninstall();
             (void)text_lookup_hook.uninstall();
 
@@ -12777,6 +13097,7 @@ private:
             if (phase2_tid != 0u)
                 log(VISE_LOG_INFO, "Phase 2 notification thread=" + std::to_string(phase2_tid));
             manager.unload_all();
+            modshop_durability_guard.teardown();
             vicehook_compat.detach();
             g_luau_watch_active.store(0u, std::memory_order_relaxed);
             log(VISE_LOG_INFO, "vise_core worker stopped");
@@ -13077,6 +13398,44 @@ VISE_CORE_API int VISE_CALL vise_core_get_gameui_api(void* out_api, uint32_t api
     return 1;
 }
 
+VISE_CORE_API int VISE_CALL vise_core_get_story_script_api_v1(void* out_api, uint32_t api_size)
+{
+    if (!g_script_bridge.active.load(std::memory_order_acquire))
+        return 0;
+    auto* story = g_script_bridge.story.load(std::memory_order_acquire);
+    return story ? story->copy_script_api(out_api, api_size) : 0;
+}
+
+VISE_CORE_API int VISE_CALL vise_core_get_modshop_api_v1(void* out_api, uint32_t api_size)
+{
+    if (out_api == nullptr ||
+        api_size < offsetof(vise_modshop_api_v1, ctx) + sizeof(void*)) {
+        return 0;
+    }
+    const vise_modshop_api_v1* const api = modshop_registry().api();
+    if (api == nullptr || api->size == 0u || api->ctx == nullptr)
+        return 0;
+    const uint32_t copy_size = api_size < api->size ? api_size : api->size;
+    std::memcpy(out_api, api, copy_size);
+    std::memcpy(out_api, &copy_size, sizeof(copy_size));
+    return 1;
+}
+
+VISE_CORE_API int VISE_CALL vise_core_get_vehicle_durability_api_v1(void* out_api, uint32_t api_size)
+{
+    return vise::core::vehicle_durability().copy_api(out_api, api_size);
+}
+
+VISE_CORE_API int VISE_CALL vise_core_get_timecycle_api_v1(void* out_api, uint32_t api_size)
+{
+    return vise::core::timecycle_manager().copy_api(out_api, api_size);
+}
+
+VISE_CORE_API int VISE_CALL vise_core_get_weapon_tuning_api_v1(void* out_api, uint32_t api_size)
+{
+    return vise::core::weapon_tuning().copy_api(out_api, api_size);
+}
+
 VISE_CORE_API vise_status_t VISE_CALL vise_world_map_variant_v1(
     const vise_gameui_map_sprite_v1* sprite, uint32_t* key, const void** record)
 {
@@ -13109,6 +13468,31 @@ VISE_CORE_API int VISE_CALL vise_core_poll_external_hud_v1(vise_external_hud_pol
 #else
     return vise::core::external_hud_buffer().read_snapshot(io_poll, false);
 #endif
+}
+
+VISE_CORE_API int VISE_CALL vise_core_early_register_hook_v1(
+    const vise_early_hook_desc_v1* desc, uint32_t* out_id)
+{
+    HMODULE owner = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(_ReturnAddress()), &owner)) {
+        owner = nullptr;
+    }
+    return g_early_hooks.register_hook(desc, out_id, owner);
+}
+
+VISE_CORE_API int VISE_CALL vise_core_early_unregister_hook_v1(uint32_t id)
+{
+    HMODULE caller = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(_ReturnAddress()), &caller)) {
+        caller = nullptr;
+    }
+    return g_early_hooks.unregister_hook(id, caller);
 }
 
 } // extern "C"

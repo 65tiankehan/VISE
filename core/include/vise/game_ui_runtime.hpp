@@ -363,7 +363,8 @@ bool init_game_ui(
     void* log_user,
     uint32_t& out_hud_verified,
     uint32_t& out_hud_missing,
-    vise_log_level_t min_log_level = VISE_LOG_INFO) noexcept;
+    vise_log_level_t min_log_level = VISE_LOG_INFO,
+    uint32_t coff_timestamp = 0u) noexcept;
 
 // Reserved synthetic id for the automatic multipage switcher tile.
 inline constexpr uint32_t phone_pager_app_id = 0x4C415000u;
@@ -392,8 +393,20 @@ struct GameUiRuntime {
     bool picture_override_symbols_ok = false;
     std::atomic<bool> picture_override{false}; // asset override + picture gate installed
     bool page_symbols_ok = false;
+    bool page_tick_symbol_ok = false;
     std::atomic<bool> text_ready{false}; // text lookup hook + text_exists
     std::atomic<bool> page_ready{false}; // symbols + text hook
+    struct PendingPageOp {
+        enum class Kind : uint8_t { close = 0, update = 1, update_buttons = 2 };
+        Kind kind = Kind::close;
+        uint64_t handle = 0u;
+        uint32_t heading_hash = 0u; // 0 keeps the page's current heading
+        std::string body;
+        uint32_t button_labels[5]{};
+    };
+    std::mutex page_ops_mutex;
+    std::vector<PendingPageOp> pending_page_ops;
+    std::atomic<bool> has_pending_page_ops{false};
     bool radio_symbols_ok = false;
     std::atomic<bool> radio_ready{false};
     std::atomic<bool> radio_disabled{false};
@@ -1244,6 +1257,8 @@ void* game_ui_text_lookup_entry(uint32_t hash) noexcept;
 bool game_ui_text_is_ours(uint32_t hash) noexcept;
 void game_ui_text_reset() noexcept;
 std::atomic<void*>& game_ui_text_original() noexcept;
+std::atomic<void*>& game_ui_button_original() noexcept;
+std::atomic<void*>& game_ui_alert_tick_original() noexcept;
 // Asked on every LocalizedText lookup: the hash whose set text stands in for
 // `hash` right now, or 0 for none. Any thread. Null turns it off.
 using GameUiTextRedirect = uint32_t (*)(uint32_t hash) noexcept;
@@ -1253,6 +1268,7 @@ void game_ui_button_hook_install(void* original) noexcept;
 void game_ui_set_override_ready(GameUiRuntime& runtime, bool ready) noexcept;
 void game_ui_set_text_ready(GameUiRuntime& runtime, bool ready) noexcept;
 void game_ui_set_pages_ready(GameUiRuntime& runtime, bool text_hook_active) noexcept;
+void game_ui_drain_pending_page_ops(GameUiRuntime& runtime, bool check_alert_mutex = false) noexcept;
 void game_ui_radio_hook_install(void* original) noexcept;
 // The full name the game finds a file of an archive by: the archive's folder
 // (its path up to its file name; descriptor +0x38 path, +0x0E name offset,
@@ -1308,6 +1324,10 @@ GameUiPauseTrampolines& game_ui_pause_trampolines() noexcept;
 std::atomic<void*>& game_ui_settings_count_original() noexcept;
 std::atomic<void*>& game_ui_settings_change_original() noexcept;
 void game_ui_settings_hook_install(void* count_original, void* change_original) noexcept;
+struct GameUiPhoneTrampolines {
+    std::atomic<void*> register_object{}, unregister_object{}, field{}, cleared{}, text{};
+};
+GameUiPhoneTrampolines& game_ui_phone_trampolines() noexcept;
 void game_ui_phone_hook_install(
     void* register_original,
     void* unregister_original,
@@ -1426,6 +1446,7 @@ extern "C" void* VISE_CALL game_ui_text_lookup(
     uint8_t exact,
     void* table_found) noexcept;
 extern "C" void VISE_CALL game_ui_button_event(void* manager, void* payload) noexcept;
+extern "C" void VISE_CALL game_ui_alert_tick(void* manager) noexcept;
 extern "C" void VISE_CALL game_ui_phone_register_object(void* cell, void* context) noexcept;
 extern "C" void VISE_CALL game_ui_phone_unregister_object(void* cell, void* context) noexcept;
 extern "C" void VISE_CALL game_ui_phone_field_changed(void* cell, void* context) noexcept;

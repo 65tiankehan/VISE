@@ -8,6 +8,7 @@
 #include <vise/overlay_asset_validation.hpp>
 #include <vise/save_blob.hpp>
 #include <vise/script_memory_cache.hpp>
+#include <vise/sony_pad.hpp>
 #include <vise/text_messages.hpp>
 
 #include <algorithm>
@@ -356,6 +357,15 @@ constexpr SymbolSpec page_symbols[] = {
     {"page.update", 0x2359A50u, "48 83 EC 28 4C 89 4C 24 20 45 31 C9"},
     {"page.button_event", 0x2358620u,
      "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 38"},
+};
+
+// AlertManager::Update (0xCAC2C0): runs every frame on the title UI thread even
+// while gameplay scripts are paused under an open alert page, letting off-thread
+// page_close / page_update calls drain on the very next frame.
+constexpr uint32_t page_alert_tick_rva = 0xCAC2C0u;
+constexpr SymbolSpec page_alert_tick_symbol = {
+    "page.alert_tick", page_alert_tick_rva,
+    "41 57 41 56 41 54 56 57 55 53 48 81 EC E0 00 00 00",
 };
 
 // DOES_TEXT_LABEL_EXIST's body: the title's text lock around its lookup, so
@@ -2054,9 +2064,11 @@ private:
 
 std::atomic<void*> g_text_original{nullptr};
 std::atomic<void*> g_button_original{nullptr};
+std::atomic<void*> g_alert_tick_original{nullptr};
 
 using TextLookupFn = void* (*)(void*, uint32_t, uint8_t, void*);
 using ButtonEventFn = void (*)(void*, void*);
+using AlertTickFn = void (*)(void*);
 
 struct LongTextProbe {
     const char* source = nullptr;
@@ -3742,7 +3754,7 @@ static_assert(sizeof(AlertButtonConfig) == 0x18u);
 vise_status_t page_labels(AlertButtonConfig& config, const char* const* buttons,
                           uint32_t button_count) noexcept
 {
-    if (!buttons || !button_count || button_count > 5u)
+    if (button_count > 5u || (button_count > 0u && !buttons))
         return VISE_ERR_INVALID_ARG;
     for (uint32_t i = 0; i < button_count; ++i) {
         std::string label;
@@ -3826,7 +3838,7 @@ vise_status_t page_show_impl(
         return VISE_ERR_UNAVAILABLE;
     if (!runtime.page_ready.load(std::memory_order_acquire))
         return runtime.page_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
-    if (!buttons || button_count == 0u || button_count > 5u || priority > 255u ||
+    if (button_count > 5u || (button_count > 0u && !buttons) || priority > 255u ||
         background > 6u)
         return VISE_ERR_INVALID_ARG;
 
@@ -3871,15 +3883,84 @@ vise_status_t page_show_impl(
     return VISE_OK;
 }
 
-vise_status_t page_close_impl(GameUiRuntime& runtime, uint64_t handle) noexcept
-{
-    if (handle == 0u)
-        return VISE_ERR_INVALID_ARG;
-    if (!runtime.thread_ready || !runtime.thread_ready())
-        return VISE_ERR_UNAVAILABLE;
-    if (!runtime.page_ready.load(std::memory_order_acquire))
-        return runtime.page_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
+constexpr std::size_t max_pending_page_ops = 64u;
+constexpr std::size_t alert_manager_mutex_owner_offset = 0x20Cu;
 
+void clear_pending_page_ops(GameUiRuntime& runtime) noexcept
+{
+    std::lock_guard<std::mutex> guard(runtime.page_ops_mutex);
+    runtime.pending_page_ops.clear();
+    runtime.has_pending_page_ops.store(false, std::memory_order_release);
+}
+
+bool enqueue_pending_page_op(GameUiRuntime& runtime, GameUiRuntime::PendingPageOp op) noexcept
+{
+    try {
+        std::lock_guard<std::mutex> guard(runtime.page_ops_mutex);
+        auto& q = runtime.pending_page_ops;
+        if (op.kind == GameUiRuntime::PendingPageOp::Kind::close) {
+            // A close supersedes any earlier queued update or duplicate close for this handle.
+            q.erase(std::remove_if(q.begin(), q.end(),
+                                   [h = op.handle](const GameUiRuntime::PendingPageOp& e) {
+                                       return e.handle == h;
+                                   }),
+                    q.end());
+        } else {
+            // Keep at most one pending update per handle; drop updates after a queued close.
+            for (const auto& existing : q) {
+                if (existing.handle == op.handle &&
+                    existing.kind == GameUiRuntime::PendingPageOp::Kind::close)
+                    return true;
+            }
+            for (auto& existing : q) {
+                if (existing.handle == op.handle) {
+                    existing = std::move(op);
+                    runtime.has_pending_page_ops.store(true, std::memory_order_release);
+                    return true;
+                }
+            }
+        }
+        if (q.size() >= max_pending_page_ops)
+            return false;
+        q.push_back(std::move(op));
+        runtime.has_pending_page_ops.store(true, std::memory_order_release);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+struct AlertMutexProbe {
+    GameUiGame* game = nullptr;
+    bool unlocked = false;
+};
+
+void alert_mutex_probe_thunk(void* user)
+{
+    auto& probe = *static_cast<AlertMutexProbe*>(user);
+    if (!probe.game || !probe.game->alert_manager)
+        return;
+    void* const manager = probe.game->alert_manager();
+    if (!manager)
+        return;
+    uint32_t owner_tid = 0u;
+    std::memcpy(&owner_tid,
+                static_cast<const uint8_t*>(manager) + alert_manager_mutex_owner_offset,
+                sizeof(owner_tid));
+    probe.unlocked = (owner_tid == 0xFFFFFFFFu);
+}
+
+bool alert_manager_mutex_is_unlocked(GameUiRuntime& runtime) noexcept
+{
+    if (runtime.image_base == 0u)
+        return true; // Unit-test fakes use compact sentinel manager structs.
+    AlertMutexProbe probe{&runtime.game, false};
+    const auto fault = invoke_guarded(alert_mutex_probe_thunk, &probe);
+    return !fault.faulted && probe.unlocked;
+}
+
+vise_status_t execute_page_close_on_title_thread(GameUiRuntime& runtime, uint64_t handle) noexcept
+{
     // A hot reload clears the tracking map while the title still owns the
     // alert. Close must be idempotent: always ask the title to remove the
     // handle, and only report failure when the manager is gone.
@@ -3902,46 +3983,22 @@ vise_status_t page_close_impl(GameUiRuntime& runtime, uint64_t handle) noexcept
     return call.removed ? VISE_OK : VISE_ERR_UNAVAILABLE;
 }
 
-vise_status_t page_update_impl(
+vise_status_t execute_page_update_on_title_thread(
     GameUiRuntime& runtime,
     uint64_t handle,
-    const char* heading,
-    const char* body,
-    const char* const* buttons = nullptr,
-    uint32_t button_count = 0u) noexcept
+    uint32_t heading_hash,
+    const char* body_text,
+    bool replace_buttons,
+    const AlertButtonConfig* buttons_cfg) noexcept
 {
-    if (handle == 0u)
-        return VISE_ERR_INVALID_ARG;
-    if (!runtime.thread_ready || !runtime.thread_ready())
-        return VISE_ERR_UNAVAILABLE;
-    if (!runtime.page_ready.load(std::memory_order_acquire))
-        return runtime.page_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
-
     PageEntry page{};
     if (!PageEvents::instance().find(handle, page))
         return VISE_ERR_NOT_FOUND;
-    uint32_t heading_hash = page.heading;
+    if (heading_hash == 0u)
+        heading_hash = page.heading;
 
-    std::string body_text;
-    if (!read_page_text(body, body_text) || body_text.empty())
-        return VISE_ERR_INVALID_ARG;
-    if (heading && heading[0]) {
-        std::string heading_text;
-        if (!read_text(heading, heading_text) || heading_text.empty())
-            return VISE_ERR_INVALID_ARG;
-        heading_hash = TextHook::instance().add(heading_text);
-        if (heading_hash == 0u)
-            return VISE_ERR_OUT_OF_MEMORY;
-    }
-
-    // The title's alert_update accepts only heading and body. Push first so
-    // invalid labels or a refused replacement leave the original page intact.
-    if (buttons) {
-        AlertButtonConfig config{};
-        const auto status = page_labels(config, buttons, button_count);
-        if (status != VISE_OK)
-            return status;
-        PagePushCall push{&runtime.game, heading_hash, body_text.c_str(), &config,
+    if (replace_buttons) {
+        PagePushCall push{&runtime.game, heading_hash, body_text, buttons_cfg,
                           page.priority, page.background, 0u};
         if (invoke_guarded(page_push_thunk, &push).faulted) {
             runtime.page_ready.store(false, std::memory_order_release);
@@ -3965,21 +4022,93 @@ vise_status_t page_update_impl(
     call.game = &runtime.game;
     call.handle = page.live;
     call.heading = heading_hash;
-    call.body = body_text.c_str();
+    call.body = body_text;
     call.update = true;
     const auto fault = invoke_guarded(page_handle_thunk, &call);
     if (fault.faulted) {
         runtime.page_ready.store(false, std::memory_order_release);
         report(runtime,
-                       "game ui: page update faulted; pages are off until the game restarts");
+               "game ui: page update faulted; pages are off until the game restarts");
         return VISE_ERR_INTERNAL;
     }
     PageEvents::instance().update(handle, heading_hash, page.live);
     return VISE_OK;
 }
 
-vise_status_t page_poll_impl(
+vise_status_t page_close_impl(GameUiRuntime& runtime, uint64_t handle) noexcept
+{
+    if (handle == 0u)
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime.page_ready.load(std::memory_order_acquire))
+        return runtime.page_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
+    if (!runtime.thread_ready || !runtime.thread_ready()) {
+        GameUiRuntime::PendingPageOp op{};
+        op.kind = GameUiRuntime::PendingPageOp::Kind::close;
+        op.handle = handle;
+        return enqueue_pending_page_op(runtime, std::move(op)) ? VISE_OK : VISE_ERR_OUT_OF_MEMORY;
+    }
+
+    game_ui_drain_pending_page_ops(runtime, false);
+    return execute_page_close_on_title_thread(runtime, handle);
+}
+
+vise_status_t page_update_impl(
     GameUiRuntime& runtime,
+    uint64_t handle,
+    const char* heading,
+    const char* body,
+    bool replace_buttons = false,
+    const char* const* buttons = nullptr,
+    uint32_t button_count = 0u) noexcept
+{
+    if (handle == 0u)
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime.page_ready.load(std::memory_order_acquire))
+        return runtime.page_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
+
+    PageEntry page{};
+    if (!PageEvents::instance().find(handle, page))
+        return VISE_ERR_NOT_FOUND;
+    uint32_t heading_hash = 0u;
+
+    std::string body_text;
+    if (!read_page_text(body, body_text) || body_text.empty())
+        return VISE_ERR_INVALID_ARG;
+    if (heading && heading[0]) {
+        std::string heading_text;
+        if (!read_text(heading, heading_text) || heading_text.empty())
+            return VISE_ERR_INVALID_ARG;
+        heading_hash = TextHook::instance().add(heading_text);
+        if (heading_hash == 0u)
+            return VISE_ERR_OUT_OF_MEMORY;
+    }
+
+    AlertButtonConfig config{};
+    if (replace_buttons) {
+        const auto status = page_labels(config, buttons, button_count);
+        if (status != VISE_OK)
+            return status;
+    }
+
+    if (!runtime.thread_ready || !runtime.thread_ready()) {
+        GameUiRuntime::PendingPageOp op{};
+        op.kind = replace_buttons ? GameUiRuntime::PendingPageOp::Kind::update_buttons
+                                  : GameUiRuntime::PendingPageOp::Kind::update;
+        op.handle = handle;
+        op.heading_hash = heading_hash;
+        op.body = std::move(body_text);
+        if (replace_buttons)
+            std::memcpy(op.button_labels, config.labels, sizeof(op.button_labels));
+        return enqueue_pending_page_op(runtime, std::move(op)) ? VISE_OK : VISE_ERR_OUT_OF_MEMORY;
+    }
+
+    game_ui_drain_pending_page_ops(runtime, false);
+    return execute_page_update_on_title_thread(
+        runtime, handle, heading_hash, body_text.c_str(), replace_buttons,
+        replace_buttons ? &config : nullptr);
+}
+
+vise_status_t page_poll_impl(
     uint64_t handle,
     int32_t* out_slot) noexcept
 {
@@ -3988,8 +4117,6 @@ vise_status_t page_poll_impl(
     *out_slot = 0;
     if (handle == 0u)
         return VISE_ERR_INVALID_ARG;
-    if (!runtime.thread_ready || !runtime.thread_ready())
-        return VISE_ERR_UNAVAILABLE;
     const int32_t slot = PageEvents::instance().take(handle);
     if (slot < 0)
         return VISE_ERR_NOT_FOUND;
@@ -8664,6 +8791,16 @@ bool phone_game_input_pad(GameUiRuntime& runtime, GameUiPhonePad& out) noexcept
     return true;
 }
 
+// A PlayStation controller that neither XInput nor the title's GameInput shows.
+bool phone_sony_pad(GameUiPhonePad& out) noexcept
+{
+    vise::core::SonyPadState raw{};
+    if (!vise::core::read_sony_pad(raw))
+        return false;
+    out = GameUiPhonePad{static_cast<uint16_t>(raw.buttons), raw.left_x, raw.left_y};
+    return true;
+}
+
 // Whether the open home has pages to turn (controllers are read only then).
 bool phone_pages_to_turn(GameUiRuntime& runtime) noexcept
 {
@@ -8741,6 +8878,8 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
                     active_pad = 1u;
                 else if (phone_game_input_pad(runtime, pad))
                     active_pad = 2u;
+                else if (phone_sony_pad(pad))
+                    active_pad = 3u;
                 if (active_pad != 0u)
                     phone_pad_directions(pad, up, down);
             }
@@ -12082,9 +12221,9 @@ vise_status_t VISE_CALL api_page_update_buttons(
     void* ctx, uint64_t handle, const char* heading, const char* body,
     const char* const* buttons, uint32_t count) noexcept
 {
-    if (!ctx || !buttons)
-        return VISE_ERR_INVALID_ARG;
-    return page_update_impl(*static_cast<GameUiRuntime*>(ctx), handle, heading, body, buttons, count);
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    return runtime ? page_update_impl(*runtime, handle, heading, body, true, buttons, count)
+                   : VISE_ERR_INVALID_ARG;
 }
 
 vise_status_t VISE_CALL api_page_poll(
@@ -12092,8 +12231,7 @@ vise_status_t VISE_CALL api_page_poll(
     uint64_t handle,
     int32_t* out_slot) noexcept
 {
-    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
-    return runtime ? page_poll_impl(*runtime, handle, out_slot) : VISE_ERR_INVALID_ARG;
+    return ctx ? page_poll_impl(handle, out_slot) : VISE_ERR_INVALID_ARG;
 }
 
 vise_status_t VISE_CALL api_phone_app_add(
@@ -18211,13 +18349,40 @@ bool symbol_lmb_relay_matches(const SymbolSpec& spec, const void* entry) noexcep
     return inspect_lmb_relay(entry, std::span(expected).first(length), relay);
 }
 
+// LMB 0.9 native: only the first five bytes differ, and they jump through an
+// import stub to LMB's own version of the function. Every byte from 5 on must
+// still match the stock title pattern.
+bool symbol_native_relay_matches(const SymbolSpec& spec, const void* entry) noexcept
+{
+    if (pattern_length(spec.pattern) < 13u)
+        return false;
+    const char* cursor = spec.pattern;
+    for (std::size_t i = 0u; i < 5u; ++i) {
+        while (*cursor == ' ')
+            ++cursor;
+        if (*cursor == '\0')
+            return false;
+        while (*cursor != ' ' && *cursor != '\0')
+            ++cursor;
+    }
+    while (*cursor == ' ')
+        ++cursor;
+    if (*cursor == '\0')
+        return false;
+    std::uintptr_t destination = 0u;
+    return inspect_native_relay(entry, destination) &&
+           pattern_matches(static_cast<const uint8_t*>(entry) + 5u, cursor);
+}
+
 bool verify_symbols(
     const SymbolSpec* specs,
     std::size_t count,
     uint64_t image_base,
     uint32_t image_size,
     uint32_t& verified,
-    uint32_t& missing) noexcept
+    uint32_t& missing,
+    bool cooperative = false,
+    GameUiRuntime* diagnostics = nullptr) noexcept
 {
     verified = 0u;
     missing = 0u;
@@ -18232,7 +18397,16 @@ bool verify_symbols(
         const auto* entry = reinterpret_cast<const void*>(
             static_cast<uintptr_t>(image_base + spec.rva));
         if (length == 0u || length > 96u || end > image_size ||
-            (!pattern_matches(entry, spec.pattern) && !symbol_lmb_relay_matches(spec, entry))) {
+            (!pattern_matches(entry, spec.pattern) && !symbol_lmb_relay_matches(spec, entry) &&
+             !symbol_native_relay_matches(spec, entry) &&
+             !(cooperative && static_cast<uint64_t>(spec.rva) + GameUiHook::signature_size <= image_size &&
+               GameUiHook::matches(entry, spec.rva)))) {
+            if (diagnostics && diagnostics->log) {
+                char message[144]{};
+                std::snprintf(message, sizeof(message), "game ui: signature mismatch %s at +0x%08X",
+                              spec.name, spec.rva);
+                diagnostics->log(diagnostics->log_user, message);
+            }
             ++missing;
         } else {
             ++verified;
@@ -19906,11 +20080,7 @@ extern "C" void VISE_CALL game_ui_radio_parser(void* parser, void* storage_field
     apply_radio_after_parse(*runtime, static_cast<uint8_t*>(storage_field) - 8u);
 }
 
-std::atomic<void*> g_phone_register_original{nullptr};
-std::atomic<void*> g_phone_unregister_original{nullptr};
-std::atomic<void*> g_phone_field_original{nullptr};
-std::atomic<void*> g_phone_cleared_original{nullptr};
-std::atomic<void*> g_phone_text_original{nullptr};
+GameUiPhoneTrampolines g_phone_trampolines{};
 std::atomic<void*> g_phone_event_original{nullptr};
 std::atomic<void*> g_phone_item_source_original{nullptr};
 
@@ -19989,7 +20159,7 @@ extern "C" uint8_t VISE_CALL game_ui_phone_flow_start(void* flow, uint32_t entry
 
 extern "C" void VISE_CALL game_ui_phone_register_object(void* cell, void*) noexcept
 {
-    phone_forward(g_phone_register_original, cell);
+    phone_forward(g_phone_trampolines.register_object, cell);
     if (GameUiRuntime* const runtime = g_phone_runtime.load(std::memory_order_acquire);
         runtime && runtime->phone_ready.load(std::memory_order_acquire) &&
         !runtime->phone_disabled.load(std::memory_order_acquire)) {
@@ -20004,7 +20174,7 @@ extern "C" void VISE_CALL game_ui_phone_register_object(void* cell, void*) noexc
 
 extern "C" void VISE_CALL game_ui_phone_unregister_object(void* cell, void*) noexcept
 {
-    phone_forward(g_phone_unregister_original, cell);
+    phone_forward(g_phone_trampolines.unregister_object, cell);
     if (GameUiRuntime* const runtime = g_phone_runtime.load(std::memory_order_acquire);
         runtime && runtime->phone_ready.load(std::memory_order_acquire) &&
         !runtime->phone_disabled.load(std::memory_order_acquire)) {
@@ -20019,7 +20189,7 @@ extern "C" void VISE_CALL game_ui_phone_unregister_object(void* cell, void*) noe
 
 extern "C" void VISE_CALL game_ui_phone_field_changed(void* cell, void*) noexcept
 {
-    phone_forward(g_phone_field_original, cell);
+    phone_forward(g_phone_trampolines.field, cell);
     GameUiRuntime* const runtime = g_phone_runtime.load(std::memory_order_acquire);
     if (!runtime || !runtime->phone_ready.load(std::memory_order_acquire) ||
         runtime->phone_disabled.load(std::memory_order_acquire))
@@ -20031,7 +20201,7 @@ extern "C" void VISE_CALL game_ui_phone_field_changed(void* cell, void*) noexcep
 
 extern "C" void VISE_CALL game_ui_phone_array_cleared(void* cell, void*) noexcept
 {
-    phone_forward(g_phone_cleared_original, cell);
+    phone_forward(g_phone_trampolines.cleared, cell);
     GameUiRuntime* const runtime = g_phone_runtime.load(std::memory_order_acquire);
     if (!runtime || !runtime->phone_ready.load(std::memory_order_acquire) ||
         runtime->phone_disabled.load(std::memory_order_acquire))
@@ -20043,7 +20213,7 @@ extern "C" void VISE_CALL game_ui_phone_array_cleared(void* cell, void*) noexcep
 
 extern "C" void VISE_CALL game_ui_phone_text_created(void* cell, void*) noexcept
 {
-    phone_forward(g_phone_text_original, cell);
+    phone_forward(g_phone_trampolines.text, cell);
     GameUiRuntime* const runtime = g_phone_runtime.load(std::memory_order_acquire);
     if (!runtime || !runtime->phone_ready.load(std::memory_order_acquire) ||
         runtime->phone_disabled.load(std::memory_order_acquire))
@@ -20225,6 +20395,11 @@ extern "C" void VISE_CALL game_ui_phone_focus_pick(
     (void)game_ui_phone_column_pick(*runtime, *static_cast<GameUiFocusPick*>(out));
 }
 
+GameUiPhoneTrampolines& game_ui_phone_trampolines() noexcept
+{
+    return g_phone_trampolines;
+}
+
 void game_ui_phone_hook_install(
     void* register_original,
     void* unregister_original,
@@ -20232,11 +20407,11 @@ void game_ui_phone_hook_install(
     void* cleared_original,
     void* text_original) noexcept
 {
-    g_phone_register_original.store(register_original, std::memory_order_release);
-    g_phone_unregister_original.store(unregister_original, std::memory_order_release);
-    g_phone_field_original.store(field_original, std::memory_order_release);
-    g_phone_cleared_original.store(cleared_original, std::memory_order_release);
-    g_phone_text_original.store(text_original, std::memory_order_release);
+    g_phone_trampolines.register_object.store(register_original, std::memory_order_release);
+    g_phone_trampolines.unregister_object.store(unregister_original, std::memory_order_release);
+    g_phone_trampolines.field.store(field_original, std::memory_order_release);
+    g_phone_trampolines.cleared.store(cleared_original, std::memory_order_release);
+    g_phone_trampolines.text.store(text_original, std::memory_order_release);
 }
 
 void game_ui_clear_phone_reminders(GameUiRuntime& runtime) noexcept
@@ -21699,6 +21874,16 @@ void game_ui_text_hook_install(void* original) noexcept
     g_text_original.store(original, std::memory_order_release);
 }
 
+std::atomic<void*>& game_ui_button_original() noexcept
+{
+    return g_button_original;
+}
+
+std::atomic<void*>& game_ui_alert_tick_original() noexcept
+{
+    return g_alert_tick_original;
+}
+
 void game_ui_button_hook_install(void* original) noexcept
 {
     g_button_original.store(original, std::memory_order_release);
@@ -21712,9 +21897,60 @@ void game_ui_set_text_ready(GameUiRuntime& runtime, bool ready) noexcept
 
 void game_ui_set_pages_ready(GameUiRuntime& runtime, bool text_hook_active) noexcept
 {
-    runtime.page_ready.store(runtime.page_symbols_ok && text_hook_active,
-                             std::memory_order_release);
+    const bool ready = runtime.page_symbols_ok && text_hook_active;
+    runtime.page_ready.store(ready, std::memory_order_release);
+    if (!ready)
+        clear_pending_page_ops(runtime);
     refresh_game_ui_status(runtime);
+}
+
+void game_ui_drain_pending_page_ops(GameUiRuntime& runtime, bool check_alert_mutex) noexcept
+{
+    if (!runtime.has_pending_page_ops.load(std::memory_order_acquire))
+        return;
+    if (!runtime.page_ready.load(std::memory_order_acquire))
+        return;
+    if (!runtime.thread_ready || !runtime.thread_ready())
+        return;
+    thread_local bool draining = false;
+    if (draining)
+        return;
+    if (check_alert_mutex && !alert_manager_mutex_is_unlocked(runtime))
+        return;
+
+    std::vector<GameUiRuntime::PendingPageOp> batch;
+    {
+        std::lock_guard<std::mutex> guard(runtime.page_ops_mutex);
+        if (runtime.pending_page_ops.empty()) {
+            runtime.has_pending_page_ops.store(false, std::memory_order_release);
+            return;
+        }
+        batch.swap(runtime.pending_page_ops);
+        runtime.has_pending_page_ops.store(false, std::memory_order_release);
+    }
+
+    struct DrainGuard {
+        bool& flag;
+        ~DrainGuard() { flag = false; }
+    };
+    draining = true;
+    const DrainGuard guard{draining};
+
+    for (const auto& op : batch) {
+        if (!runtime.page_ready.load(std::memory_order_acquire))
+            break;
+        if (op.kind == GameUiRuntime::PendingPageOp::Kind::close) {
+            (void)execute_page_close_on_title_thread(runtime, op.handle);
+        } else if (op.kind == GameUiRuntime::PendingPageOp::Kind::update) {
+            (void)execute_page_update_on_title_thread(
+                runtime, op.handle, op.heading_hash, op.body.c_str(), false, nullptr);
+        } else {
+            AlertButtonConfig config{};
+            std::memcpy(config.labels, op.button_labels, sizeof(config.labels));
+            (void)execute_page_update_on_title_thread(
+                runtime, op.handle, op.heading_hash, op.body.c_str(), true, &config);
+        }
+    }
 }
 
 void game_ui_set_pause_ready(GameUiRuntime& runtime, bool ready) noexcept
@@ -22283,6 +22519,8 @@ extern "C" void VISE_CALL game_ui_pause_send(void* widget, void* message) noexce
     // Record state before forwarding: a nested focus delivery must win. Clear
     // visuals afterwards, since the original may paint an unfocused clone.
     original(widget, message);
+    if (runtime->has_pending_page_ops.load(std::memory_order_relaxed))
+        game_ui_drain_pending_page_ops(*runtime, true);
     const bool still_open = pause_is_open(*runtime);
     std::lock_guard<std::mutex> guard(runtime->pause_mutex);
     if (!still_open) {
@@ -22438,6 +22676,8 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
         const PauseRouteScope scope(router);
         result = original(router, event);
     }
+    if (runtime && runtime->has_pending_page_ops.load(std::memory_order_relaxed))
+        game_ui_drain_pending_page_ops(*runtime, true);
     if (runtime) {
         const bool still_open = pause_is_open(*runtime);
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
@@ -22529,6 +22769,10 @@ extern "C" void* VISE_CALL game_ui_text_lookup(
     uint8_t exact,
     void* table_found) noexcept
 {
+    if (GameUiRuntime* const runtime = g_active_runtime.load(std::memory_order_acquire)) {
+        if (runtime->has_pending_page_ops.load(std::memory_order_relaxed))
+            game_ui_drain_pending_page_ops(*runtime, true);
+    }
     void* entry = nullptr;
     if (const GameUiTextRedirect redirect = g_text_redirect.load(std::memory_order_acquire)) {
         if (const uint32_t other = redirect(hash))
@@ -22599,6 +22843,22 @@ extern "C" void VISE_CALL game_ui_button_event(void* manager, void* payload) noe
         if (GameUiRuntime* const runtime = g_active_runtime.load(std::memory_order_acquire))
             pause_page_button(*runtime, handle);
     }
+    if (GameUiRuntime* const runtime = g_active_runtime.load(std::memory_order_acquire)) {
+        if (runtime->has_pending_page_ops.load(std::memory_order_relaxed))
+            game_ui_drain_pending_page_ops(*runtime, true);
+    }
+}
+
+void VISE_CALL game_ui_alert_tick(void* manager) noexcept
+{
+    if (GameUiRuntime* const runtime = g_active_runtime.load(std::memory_order_acquire)) {
+        if (runtime->has_pending_page_ops.load(std::memory_order_relaxed))
+            game_ui_drain_pending_page_ops(*runtime, true);
+    }
+    const auto original = reinterpret_cast<AlertTickFn>(
+        g_alert_tick_original.load(std::memory_order_acquire));
+    if (original)
+        original(manager);
 }
 
 GameUiRuntime::~GameUiRuntime() noexcept
@@ -22852,7 +23112,20 @@ void observe_prompt_stack(GameUiRuntime& runtime) noexcept
 
 void game_ui_game_thread_tick(GameUiRuntime& runtime) noexcept
 {
+    // A real game script is running, so LMB's startup integrity checks are over.
+    if (!native_relays_armed()) {
+        std::size_t armed = 0u;
+        const std::size_t failed = arm_native_relays(&armed);
+        if ((armed != 0u || failed != 0u) && runtime.log) {
+            char message[128]{};
+            std::snprintf(message, sizeof(message),
+                          "LMB native relays: waiting hooks are live now; armed=%zu failed=%zu",
+                          armed, failed);
+            runtime.log(runtime.log_user, message);
+        }
+    }
     observe_prompt_stack(runtime);
+    game_ui_drain_pending_page_ops(runtime, false);
     pump_notifications(runtime, true, runtime.texture_sets_closing.load());
     tick_phone_sound(runtime, runtime.phone_chime);
     sync_handset(runtime);
@@ -22952,6 +23225,7 @@ bool game_ui_release_on_game_thread(GameUiRuntime& runtime, std::chrono::millise
 
 void game_ui_shutdown(GameUiRuntime& runtime) noexcept
 {
+    clear_pending_page_ops(runtime);
     game_ui_clear_phone_reminders(runtime);
     if (runtime.thread_ready && runtime.thread_ready())
         release_phone_resources(runtime);
@@ -23426,7 +23700,8 @@ bool init_game_ui(
     void* log_user,
     uint32_t& out_hud_verified,
     uint32_t& out_hud_missing,
-    vise_log_level_t min_log_level) noexcept
+    vise_log_level_t min_log_level,
+    uint32_t coff_timestamp) noexcept
 {
     game_ui_set_prompt_stack_ready(runtime, false);
     const bool map_rows_stopped = game_ui_map_rows_stop();
@@ -23822,10 +24097,11 @@ bool init_game_ui(
     }
 
     uint32_t override_verified = 0u;
+    const bool cooperative = coff_timestamp == 0x6AF783D4u && image_size >= 184995840u;
     uint32_t override_missing = 0u;
     const bool override_verified_all =
         verify_symbols(override_symbols, override_symbol_count, image_base, image_size,
-                       override_verified, override_missing);
+                       override_verified, override_missing, cooperative, &runtime);
     if (override_verified_all && verify_picture_gate(image_base, image_size)) {
         fill_override_symbols(image_base, runtime.game);
         runtime.picture_override_symbols_ok = true;
@@ -23835,15 +24111,20 @@ bool init_game_ui(
     uint32_t page_missing = 0u;
     const bool page_verified_all =
         verify_symbols(page_symbols, page_symbol_count, image_base, image_size, page_verified,
-                       page_missing);
+                       page_missing, cooperative, &runtime);
     if (page_verified_all) {
         fill_page_symbols(image_base, runtime.game);
         runtime.page_symbols_ok = true;
     }
+    uint32_t page_tick_verified = 0u;
+    uint32_t page_tick_missing = 0u;
+    runtime.page_tick_symbol_ok = verify_symbols(
+        &page_alert_tick_symbol, 1u, image_base, image_size, page_tick_verified,
+        page_tick_missing, cooperative, &runtime);
     uint32_t label_verified = 0u;
     uint32_t label_missing = 0u;
     if (verify_symbols(label_symbols, std::size(label_symbols), image_base, image_size,
-                       label_verified, label_missing))
+                       label_verified, label_missing, cooperative, &runtime))
         runtime.game.text_exists = reinterpret_cast<bool (*)(uint32_t)>(
             static_cast<uintptr_t>(image_base + text_exists_rva));
 
@@ -23864,7 +24145,7 @@ bool init_game_ui(
     uint32_t pause_missing = 0u;
     const bool pause_core_verified =
         verify_symbols(pause_symbols, pause_core_symbol_count, image_base, image_size,
-                       pause_verified, pause_missing);
+                       pause_verified, pause_missing, cooperative, &runtime);
     // The panel test is optional: without it the attach walk uses the known
     // container vtables instead, so one unverified symbol cannot take the
     // pause surface down.
@@ -23896,7 +24177,7 @@ bool init_game_ui(
     uint32_t settings_missing = 0u;
     const bool settings_verified_all =
         verify_symbols(settings_symbols, settings_symbol_count, image_base, image_size,
-                       settings_verified, settings_missing);
+                       settings_verified, settings_missing, cooperative, &runtime);
     if (settings_verified_all &&
         verify_data_checks(settings_data_checks, settings_data_check_count, image_base,
                            image_size)) {
@@ -23907,7 +24188,7 @@ bool init_game_ui(
     uint32_t phone_verified = 0u;
     uint32_t phone_missing = 0u;
     runtime.phone_symbols_ok = verify_symbols(phone_symbols, phone_symbol_count, image_base,
-                                              image_size, phone_verified, phone_missing);
+                                              image_size, phone_verified, phone_missing, cooperative, &runtime);
     if (runtime.phone_symbols_ok && hud_lock_object_rva < image_size)
         fill_phone_symbols(image_base, runtime.game);
     else
@@ -23917,7 +24198,7 @@ bool init_game_ui(
     runtime.phone_contact_symbols_ok =
         runtime.phone_symbols_ok && phone_cards_rva + sizeof(uint64_t) <= image_size &&
         verify_symbols(phone_contact_symbols, std::size(phone_contact_symbols), image_base,
-                       image_size, contacts_verified, contacts_missing);
+                       image_size, contacts_verified, contacts_missing, cooperative, &runtime);
     if (runtime.phone_contact_symbols_ok)
         fill_phone_contact_symbols(image_base, runtime.game);
 
@@ -23926,7 +24207,7 @@ bool init_game_ui(
     runtime.phone_item_source_symbols_ok =
         runtime.phone_contact_symbols_ok &&
         verify_symbols(phone_item_source_symbols, std::size(phone_item_source_symbols), image_base,
-                       image_size, item_source_verified, item_source_missing) &&
+                       image_size, item_source_verified, item_source_missing, cooperative, &runtime) &&
         verify_data_checks(phone_item_source_data_checks, std::size(phone_item_source_data_checks),
                            image_base, image_size);
     if (runtime.phone_item_source_symbols_ok)
@@ -23946,11 +24227,11 @@ bool init_game_ui(
     uint32_t event_missing = 0u;
     runtime.phone_event_symbols_ok = runtime.phone_symbols_ok &&
         verify_symbols(phone_event_symbols, std::size(phone_event_symbols), image_base,
-                       image_size, event_verified, event_missing);
+                       image_size, event_verified, event_missing, cooperative, &runtime);
     uint32_t flow_verified = 0u, flow_missing = 0u;
     runtime.phone_flow_symbols_ok = runtime.phone_event_symbols_ok &&
         verify_symbols(phone_flow_symbols, std::size(phone_flow_symbols), image_base,
-                       image_size, flow_verified, flow_missing);
+                       image_size, flow_verified, flow_missing, cooperative, &runtime);
     uint32_t queue_verified = 0u, queue_missing = 0u;
     if (runtime.phone_event_symbols_ok &&
         verify_symbols(phone_queue_symbols, std::size(phone_queue_symbols), image_base,
@@ -23997,7 +24278,7 @@ bool init_game_ui(
     runtime.map_rows_symbols_ok =
         runtime.map_symbols_ok && runtime.phone_item_source_symbols_ok &&
         verify_symbols(map_rows_symbols, map_rows_symbol_count, image_base, image_size,
-                       map_rows_verified, map_rows_missing) &&
+                       map_rows_verified, map_rows_missing, cooperative, &runtime) &&
         map_type_class_rva + sizeof(uint64_t) <= image_size &&
         map_blip_pool_rva + sizeof(void*) <= image_size &&
         map_ctx_stack_keys_rva + sizeof(void*) <= image_size &&
