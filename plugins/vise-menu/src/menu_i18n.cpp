@@ -1258,6 +1258,49 @@ std::string zh_menu_fields(std::string_view key) {
         {"Spawn preset: ","生成预设："},
         {"Spawn verified preset: ","生成预设："},
         {"LOADED (","已加载（"},
+        {"Vehicle spawn failed: ", "载具生成失败："},
+        {"Vehicle spawn rejected: ", "载具生成被拒绝："},
+        {"Could not apply vehicle preset: ", "无法应用载具预设："},
+        {"Siren: ", "警笛："},
+        {"Luau scripts: ", "Luau 脚本："},
+        {"Transfer failed: could not take from ", "转账失败：无法从以下账户扣款 "},
+        {"Transfer failed: could not add to ", "转账失败：无法存入以下账户 "},
+        {"Prop spawn timed out: ", "物体生成超时："},
+        {"Prop didn't load: ", "物体未加载："},
+        {"Object task spawner unavailable for ", "物体任务生成器不可用："},
+        {"Prop task spawner unavailable for ", "物体任务生成器不可用："},
+        {"Prop spawn refused by engine: ", "引擎拒绝生成物体："},
+        {"Prop spawn failed: ", "物体生成失败："},
+        {"Prop spawned (handle not captured): ", "物体已生成（未捕获句柄）："},
+        {"Spawned prop: ", "已生成物体："},
+        {"Ped model morph timed out: ", "角色模型变形超时："},
+        {"Ped task spawner unavailable for ", "角色任务生成器不可用："},
+        {"Engine refused ped spawn: ", "引擎拒绝生成角色："},
+        {"Ped spawn failed/timed out: ", "角色生成失败/超时："},
+        {"Ped spawn returned active player handle for ", "角色生成返回了当前玩家句柄："},
+        {"Ped spawn returned active player ped: ", "角色生成返回了当前玩家角色："},
+        {"Model morph rejected by engine: ", "引擎拒绝模型变形："},
+        {"Player switch did not settle for: ", "玩家切换未完成："},
+        {"Bodyguard spawn timed out: ", "保镖生成超时："},
+        {"Engine refused bodyguard spawn: ", "引擎拒绝生成保镖："},
+        {"Bodyguard spawn failed: ", "保镖生成失败："},
+        {"Wardrobe item update failed for ", "衣柜物品更新失败："},
+        {"Random outfit: equipping ", "随机服装：正在装备 "},
+        {"Outfit request not armed for ", "服装请求未就绪："},
+        {"Custom submenu registered by ", "自定义子菜单注册来源："},
+        {"Disabled script not found: ", "未找到已禁用脚本："},
+        {"Already active: ", "已处于运行状态："},
+        {"Active script not found: ", "未找到运行中的脚本："},
+        {"Disabled copy already exists: ", "已存在同名禁用副本："},
+        {"Failed to read timestamp: ", "读取时间戳失败："},
+        {"Failed to touch script: ", "刷新脚本时间戳失败："},
+        {"Created starter script: ", "已创建启动脚本："},
+        {"Example script not found: ", "未找到示例脚本："},
+        {"Already installed (disabled): ", "已安装（已禁用）："},
+        {"Failed to install example: ", "安装示例失败："},
+        {"Installed & activated ", "已安装并启用："},
+        {"Failed to write ", "写入失败："},
+        {"Failed to flush ", "刷新写入失败："},
     };
     // Templates that carry a trailing field must win over the generic prefixes
     // below, otherwise the prefix swallows the English suffix.
@@ -1347,6 +1390,67 @@ std::string zh_menu_fields(std::string_view key) {
     }
     if (auto x=between("Streamed packs refreshed: ", " clip dictionaries"); num(x)) {
         return "已刷新流式动作包：" + std::string(x) + " 个动作片段字典";
+    }
+    if (auto x=between("Blocked: Wait ", "s for streaming teardown cooldown (prevents back-to-back mission restart crash)."); num(x)) {
+        return "已拦截：请等待 " + std::string(x) + " 秒流式卸载冷却（防止连续重启任务导致崩溃）。";
+    }
+    if (auto x=between("Active script limit reached (", ") - disable one first"); num(x)) {
+        return "已达运行脚本数量上限 (" + std::string(x) + ")，请先禁用一个";
+    }
+    if (auto x=between("Example exceeds ", " KB Luau script limit"); num(x)) {
+        return "示例脚本超过 " + std::string(x) + " KB 的 Luau 脚本大小限制";
+    }
+    if (auto x=between("Vehicle spawn timed out (", ")"); !x.empty()) {
+        return "载具生成超时（" + tr(x) + "）";
+    }
+    if (auto x=between("Protagonist switch aborted (", ")"); !x.empty()) {
+        return "主角切换已中止（" + tr(x) + "）";
+    }
+    if (auto x=between("Bodyguard spawner unavailable (", ")"); !x.empty()) {
+        return "保镖生成器不可用（" + (x == "unknown" ? std::string("未知原因") : tr(x)) + "）";
+    }
+    if (auto x=between("Applied toggles for loadout '", "' (offline)"); !x.empty()) {
+        return "已应用配置开关“" + std::string(x) + "”（离线模式）";
+    }
+    if (auto x=between("Applied toggles for loadout '", "'"); !x.empty()) {
+        return "已应用配置开关“" + std::string(x) + "”";
+    }
+    if (auto x=between("Writes custom 8-char plate '", "' directly via 1.0.2.1 CPlateData (0x038A34C0 + 0x03D3B2B0)."); !x.empty()) {
+        return "将车牌文字设为 " + std::string(x) + "。";
+    }
+    if (auto x=between("Applies timecycle '", "'."); !x.empty()) {
+        return "应用环境滤镜“" + std::string(x) + "”。";
+    }
+    if (auto x=between("RUNNING (", ")"); num(x)) {
+        return "运行中 (" + std::string(x) + ")";
+    }
+    if (auto x=between("PAUSED (", ")"); num(x)) {
+        return "已暂停 (" + std::string(x) + ")";
+    }
+    if (key.starts_with("ACTIVE NODE 0x")) {
+        return "活跃节点 " + std::string(key.substr(12u));
+    }
+    if (auto x=between("Press again within 3s to skip/pass ", " (code 0)"); !x.empty()) {
+        return "3 秒内再按一次以跳过剧情节点：" + std::string(x) + "（代码 0）";
+    }
+    if (key.starts_with("Story Flow pass ") || key.starts_with("Story Flow ")) {
+        const bool is_pass = key.starts_with("Story Flow pass ");
+        const auto tail = key.substr(is_pass ? 16u : 11u);
+        if (const auto pos = tail.find(" for 0x"); pos != V::npos && pos > 0u) {
+            const auto st = tail.substr(0u, pos);
+            const auto hash = tail.substr(pos + 5u);
+            if (st != "queued") {
+                const std::string st_zh =
+                    st == "completed" ? "已完成" :
+                    st == "failed" ? "失败" :
+                    st == "rejected" ? "已拒绝" :
+                    st == "timed_out" ? "超时" :
+                    st == "running" ? "运行中" :
+                    st == "idle" ? "空闲" : std::string(st);
+                return (is_pass ? std::string("剧情节点跳过") : std::string("剧情流程")) +
+                       st_zh + "：" + std::string(hash);
+            }
+        }
     }
     for (const auto& [from,to] : prefixes) {
         if (key.starts_with(from) && key.size()>from.size()) return std::string(to)+tr(key.substr(from.size()));
@@ -1466,12 +1570,19 @@ std::string zh_menu_fields(std::string_view key) {
         }
         if (num(rest)) return "第 " + std::string(rest) + " 章";
     }
-    if (key.find(" Marks this node complete. Press twice within 3 seconds to confirm.") != V::npos) {
+    if (key.find(" Marks this node complete. Press twice within 3 seconds to confirm.") != V::npos ||
+        key.find(" Advances the story to this node. Use a separate save slot. ") != V::npos) {
         std::string v(key);
+        replace(v, "Skipping Meet the Heders can leave Lorena's BuckMe payee missing and block the Halifax quest. If the car is stuck in the moving truck, try pumping LT to reverse out.",
+                "跳过“Meet the Heders”可能导致 Lorena 的 BuckMe 收款人缺失并卡住 Halifax 任务。若车辆卡在搬家卡车中，可尝试轻点 LT 倒车脱困。");
         replace(v, "Skipping Meet the Heders can leave Lorena's BuckMe payee missing and block the Halifax quest. ",
                 "跳过“Meet the Heders”可能导致 Lorena 的 BuckMe 收款人缺失并卡住 Halifax 任务。");
         replace(v, "Skipping missions can skip side-task setup. Skipping Meet the Heders can break Send money to Lorena and the Halifax quest.",
                 "跳过任务可能会跳过支线前置；跳过“Meet the Heders”可能影响给 Lorena 转账与 Halifax 任务。");
+        replace(v, " Advances the story to this node. Use a separate save slot. This node can start on its own.",
+                "将剧情推进至此节点，请使用独立存档位。此节点可独立启动。");
+        replace(v, " Advances the story to this node. Use a separate save slot. Follow the game's mission prompt.",
+                "将剧情推进至此节点，请使用独立存档位。请跟随游戏内的任务提示。");
         replace(v, " Marks this node complete. Press twice within 3 seconds to confirm. Requires free roam. Use a separate save slot.",
                 "将该节点标记为完成。3 秒内按两次确认，需处于自由探索状态，请使用独立存档位。");
         replace(v, " Marks this node complete. Press twice within 3 seconds to confirm. Use a separate save slot.",
@@ -2338,7 +2449,7 @@ std::string translate_zh_cn_stem_counter(std::string_view key) {
     if (const auto it = tbl.find(stem); it != tbl.end()) {
         return std::string(it->second) + std::string(suffix);
     }
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 32> kStemMap = {{
+    static constexpr std::pair<std::string_view, std::string_view> kStemMap[] = {
         {"Recently Spawned Vehicles", "最近生成的载具"},
         {"RECENTLY SPAWNED", "最近生成"},
         {"VEHICLE SPAWNER", "载具刷车器"},
@@ -2371,7 +2482,32 @@ std::string translate_zh_cn_stem_counter(std::string_view key) {
         {"INSTALLED ADD-ONS", "已安装载具扩展包"},
         {"ACTIVE STORY NODES", "活跃剧情节点"},
         {"SPAWN ANY NPC AS BODYGUARD", "将任意 NPC 生成为保镖"},
-    }};
+        {"ACQUIRE / EQUIP", "获取 / 装备武器"},
+        {"FAVORITES", "收藏"},
+        {"VEHICLE CLASSES", "载具分类"},
+        {"STARRED VEHICLES", "星标载具"},
+        {"CUSTOM PRESETS", "自定义预设"},
+        {"SAVED SPOTS", "已存地点"},
+        {"BOOKMARKS", "书签"},
+        {"LIVE OUTFIT PRESETS", "实时服装预设"},
+        {"LIVE CATALOG ITEMS & KITS", "实时目录物品与套装"},
+        {"MATCHES", "匹配项"},
+        {"WORLD POIS & SHOPS", "世界地标与商店"},
+        {"ALL SCENARIOS", "全部场景动作"},
+        {"BODYGUARD QUICK PICKS", "保镖快速选择"},
+        {"VERIFIED PROPS CATALOG", "已验证物体目录"},
+        {"HUMAN-SCALE WORLD PROPS", "常见尺寸世界道具"},
+        {"VERIFIED PED & WILDLIFE", "已验证角色与野生动物"},
+        {"LIVE LOADED PED MODELS", "当前已加载角色模型"},
+        {"WARDROBE", "衣柜"},
+        {"FAVORITE ANIMATIONS", "收藏动画"},
+        {"ALL ANIMATIONS", "全部动画"},
+        {"ALL STORY MISSIONS", "全部主线任务"},
+        {"TRACKED NPCS", "已追踪的 NPC"},
+        {"NPC SPAWNER QUICK PICKS", "NPC 生成器快速选择"},
+        {"SPAWN ALL NPCS", "生成所有 NPC"},
+        {"Bodyguard", "保镖"},
+    };
     for (const auto& [en_stem, zh_stem] : kStemMap) {
         if (stem == en_stem) {
             return std::string(zh_stem) + std::string(suffix);
@@ -3208,6 +3344,7 @@ std::string MenuI18n::collect_active_utf8_corpus() const {
         corpus += "原厂预览图显示基础车型选择回车将“”第章主线角色任务联系人剧情流程节点活跃目录未命名我的车库搜索动物命名暂停力量体能专注均设为级训练等级实时生命值整数不可用该选项当前不在页面上绑定保留恢复冲突键也是热生效条件始终仅步行副方块移除进入检查注册状态原生表中刷新流式动作包动画未能播放存入转账特殊变体隐藏含扩展方案跳过排队重命名";
         corpus += "×米左右中大小号宽窄版匝道国道州际公路（）";
         corpus += "运行时预设部件项未收录特色实时引擎拒绝生成超时未知原因已追踪服装移除失败排队请求就绪匹配字典流索引片段时长秒；：·—‘’";
+        corpus += "已拦截请等待流式卸载冷却防止连续重启任务导致崩溃达运行脚本数量上限先禁用一个示例超过大小限制载具主角切换中止保镖器不可用应用配置开关离线模式将车牌文字设为环境滤镜暂停活跃节点内再按一次跳过剧情代码完成超时空闲若车辆卡在搬家卡车中可尝试轻点倒车脱困推进至此独立存档位启动跟随游戏提示警笛转账无法从以下账户扣款存入物体未加载任务捕获句柄角色模型变形返回当前玩家自定义子菜单注册来源处于状态同名副本读取时间戳刷新安装并启用写入星标套件套配常见尺寸道具收藏全部主线";
     }
     if (const auto ov_it = overrides_.find(active_language_); ov_it != overrides_.end()) {
         for (const auto& [k, v] : ov_it->second.strings) {

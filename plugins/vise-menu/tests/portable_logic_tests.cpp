@@ -6645,6 +6645,10 @@ void test_zh_cn_override_prefix_precedence_and_v101_i18n() {
     const std::string corpus = i18n.collect_active_utf8_corpus();
     const auto check_zh = [&](std::string_view key, std::string_view expected) {
         const std::string got = i18n.translate(key);
+        if (got != expected) {
+            std::fprintf(stderr, "check_zh mismatch: key='%.*s' got='%s' expected='%.*s'\n",
+                         int(key.size()), key.data(), got.c_str(), int(expected.size()), expected.data());
+        }
         CHECK(got == expected);
         // Every non-ASCII codepoint emitted by translation must be in the active glyph corpus.
         std::size_t pos = 0u;
@@ -6720,6 +6724,44 @@ void test_zh_cn_override_prefix_precedence_and_v101_i18n() {
     check_zh("Quitting game...", "正在退出游戏...");
     check_zh("Game pause unavailable", "游戏暂停不可用");
     check_zh("Could not resume game yet. Retrying.", "暂无法恢复游戏，正在重试。");
+
+    // v1.1.0+ UI, Safe Guard, Story Flow, garage/prop set, Luau manager, and spawn toasts.
+    check_zh("Lock Game Input", "锁定游戏输入");
+    check_zh("Block gameplay controls while the trainer is open. Turn off to move while browsing.",
+             "打开修改器时屏蔽游戏操作。关闭此项可在浏览菜单时移动。");
+    check_zh("Safe Guard: Script entry payload size mismatch. The bytes do not fit the program type.",
+             "安全防护：脚本入口参数载荷大小不匹配，字节长度与程序类型不符。");
+    check_zh("Safe Guard: Script entry type is not a single plain launch argument.",
+             "安全防护：脚本入口参数类型不是单一普通启动参数。");
+    check_zh("Blocked: Wait 12s for streaming teardown cooldown (prevents back-to-back mission restart crash).",
+             "已拦截：请等待 12 秒流式卸载冷却（防止连续重启任务导致崩溃）。");
+    check_zh("RUNNING (3)", "运行中 (3)");
+    check_zh("PAUSED (0)", "已暂停 (0)");
+    check_zh("ACTIVE NODE 0x12345678", "活跃节点 0x12345678");
+    check_zh("No Active Story Nodes", "暂无活跃剧情节点");
+    check_zh("ACTIVE | PASS", "活跃 · 跳过");
+    check_zh("Press again within 3s to skip/pass Flow node 0x12345678 (code 0)",
+             "3 秒内再按一次以跳过剧情节点：Flow node 0x12345678（代码 0）");
+    check_zh("Story Flow completed for 0x12345678", "剧情流程已完成：0x12345678");
+    check_zh("Story Flow pass failed for 0x12345678", "剧情节点跳过失败：0x12345678");
+    check_zh("Skipping missions can skip side-task setup. Skipping Meet the Heders can break Send money to Lorena and the Halifax quest. Advances the story to this node. Use a separate save slot. This node can start on its own.",
+             "跳过任务可能会跳过支线前置；跳过“Meet the Heders”可能影响给 Lorena 转账与 Halifax 任务。此操作会将剧情推进到此节点，请使用独立存档位，该节点可自动开始。");
+    check_zh("Skipping Meet the Heders can leave Lorena's BuckMe payee missing and block the Halifax quest. If the car is stuck in the moving truck, try pumping LT to reverse out. Advances the story to this node. Use a separate save slot. Follow the game's mission prompt.",
+             "跳过“Meet the Heders”可能导致 Lorena 的 BuckMe 收款人缺失并卡住 Halifax 任务。若车辆卡在搬家卡车内，可尝试点按 LT 倒车脱困。此操作会将剧情推进到此节点，请使用独立存档位并按游戏提示继续。");
+    check_zh("Skipping Meet the Heders can leave Lorena's BuckMe payee missing and block the Halifax quest. If the car is stuck in the moving truck, try pumping LT to reverse out. Marks this node complete. Press twice within 3 seconds to confirm. Requires free roam. Use a separate save slot.",
+             "跳过“Meet the Heders”可能导致 Lorena 的 BuckMe 收款人缺失并卡住 Halifax 任务。若车辆卡在搬家卡车中，可尝试轻点 LT 倒车脱困。将该节点标记为完成。3 秒内按两次确认，需处于自由探索状态，请使用独立存档位。");
+    check_zh("Spawned bodyguard: John", "已生成保镖：John");
+    check_zh("Could not save vehicle. Check the name, space, and save file.",
+             "无法保存载具。请检查名称、空间与存档文件。");
+    check_zh("Could not delete prop set", "无法删除物体方案");
+    check_zh("Active script limit reached (64) - disable one first",
+             "已达运行脚本数量上限 (64)，请先禁用一个");
+    check_zh("Example exceeds 256 KB Luau script limit",
+             "示例脚本超过 256 KB 的 Luau 脚本大小限制");
+    check_zh("Vehicle spawn timed out (timeout)", "载具生成超时（timeout）");
+    check_zh("Applied toggles for loadout 'Cruise' (offline)", "已应用配置开关“Cruise”（离线模式）");
+    check_zh("FAVORITES (4)", "收藏 (4)");
+    check_zh("ALL STORY MISSIONS (35)", "全部主线任务 (35)");
 }
 
 } // namespace
