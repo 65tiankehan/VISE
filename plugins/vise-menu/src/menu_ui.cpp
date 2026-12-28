@@ -2630,7 +2630,10 @@ bool MenuUi::begin_key_capture() {
     }
     ensure_page_loaded(false);
     const MenuRow* row = selected_row();
-    if (row == nullptr || row->id.empty() || !is_row_kind_bindable(row->kind)) {
+    const bool has_rebind_target =
+        row != nullptr && !row->bind_target_row_id.empty() && is_valid_row_id(row->bind_target_row_id);
+    if (row == nullptr || row->id.empty() ||
+        (!is_row_kind_bindable(row->kind) && !(row->kind == RowKind::Submenu && has_rebind_target))) {
         push_toast("Highlight an action, toggle, slider, or choice to bind a key");
         return false;
     }
@@ -2638,8 +2641,6 @@ bool MenuUi::begin_key_capture() {
         push_toast("Rows on this page follow a changing list and cannot be bound to a key");
         return false;
     }
-    const bool has_rebind_target =
-        !row->bind_target_row_id.empty() && is_valid_row_id(row->bind_target_row_id);
     const std::string row_id = has_rebind_target ? row->bind_target_row_id : row->id;
     const std::string display = row->label;
     std::string english = (has_rebind_target && !row->bind_target_label.empty())
@@ -2758,6 +2759,16 @@ RowRunOutcome MenuUi::run_row_by_id(std::string_view row_id) {
     if (!found) {
         out.status = RowRunOutcome::Status::NotFound;
         return out;
+    }
+    if (page_bindable && found->kind == RowKind::Submenu &&
+        !found->bind_target_row_id.empty() && is_valid_row_id(found->bind_target_row_id) &&
+        found->bind_target_row_id != row_id) {
+        bool target_bindable = true;
+        if (std::optional<MenuRow> target = find_row_by_id_impl(found->bind_target_row_id, &target_bindable);
+            target && target_bindable && is_row_kind_bindable(target->kind)) {
+            found = std::move(target);
+            page_bindable = target_bindable;
+        }
     }
     const MenuRow& row = *found;
     out.kind = row.kind;
@@ -3267,6 +3278,7 @@ void MenuUi::step_row_horizontal(int delta) {
             break;
         }
         case RowKind::Action:
+        case RowKind::Submenu:
             if (row.on_secondary) {
                 invoke_row_callback(row.on_secondary);
                 emit_feedback(MenuSoundEvent::Favorite);
@@ -3274,7 +3286,6 @@ void MenuUi::step_row_horizontal(int delta) {
             break;
         case RowKind::SearchTrigger:
         case RowKind::TextInput:
-        case RowKind::Submenu:
         case RowKind::SectionHeader:
         default:
             break;
@@ -4159,12 +4170,13 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                     const float pad = std::min(pad_x, 12.0f * ui_scale);
                     float right_edge = px + pw - pad;
                     if (pic.badge) {
+                        const std::string badge_tr = global_menu_i18n().translate(pic.badge);
                         const float fs = std::min(sub_size, bar_h * .39f);
-                        const auto z = f_bold->CalcTextSizeA(fs, FLT_MAX, 0, pic.badge);
+                        const auto z = measure_utf8_text(f_bold, fs, badge_tr.c_str(), 0.0f, fb);
                         if (z.x < pw * .46f) {
                             const float by = snap_px(py + (bar_h - z.y) * .5f);
                             dl->AddRectFilled({right_edge-z.x-5, by-2}, {right_edge+5, by+z.y+2}, IM_COL32(0,0,0,104), 3);
-                            dl->AddText(f_bold, fs, {right_edge-z.x, by}, pal.accent, pic.badge);
+                            draw_utf8_text(dl, f_bold, fs, {right_edge-z.x, by}, pal.accent, badge_tr.c_str(), 0.0f, fb);
                             right_edge -= z.x + pad + 6;
                         }
                     }

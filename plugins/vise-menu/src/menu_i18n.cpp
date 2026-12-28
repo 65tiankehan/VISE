@@ -1526,6 +1526,9 @@ std::string zh_menu_fields(std::string_view key) {
     if (auto x = between("Browse all ", " curated wrapped, special, emergency, military, and service preset variants."); !x.empty()) {
         return "浏览全部 " + std::string(x) + " 款精选涂装、特殊、警用、军用与服务载具预设变体。";
     }
+    if (auto x = between("", " | Choose stock or factory preset. Left/Right, F7, or Gamepad X stars/unstars."); !x.empty()) {
+        return std::string(x) + " · 选择基础车型或原厂预设。左右键、F7 或手柄 X 键可切换收藏。";
+    }
     if (auto x = between("", " | Choose a factory preset."); !x.empty()) {
         return std::string(x) + " · 选择原厂预设。";
     }
@@ -2443,6 +2446,15 @@ std::string translate_zh_cn_dynamic(std::string_view key) {
         return "获取“" + localized(key.substr(acquire.size(), key.size()-acquire.size()-via.size())) + "”，若已拥有则直接装备。";
     if (key.starts_with("Spawn '") && key.ends_with("stars/unstars."))
         return "生成载具 " + std::string(key.substr(7, key.find("'",7)-7)) + "。左右键、F7 或手柄 X 键可切换收藏。";
+    if (key.ends_with("with its preset. Left/Right, F7, or Gamepad X stars/unstars.")) {
+        if (const auto sep = key.find(" | Spawn '"); sep != std::string_view::npos) {
+            const auto code = key.substr(0u, sep);
+            const auto model_start = sep + std::string_view(" | Spawn '").size();
+            const auto model_end = key.find('\'', model_start);
+            const auto model = model_end != std::string_view::npos ? key.substr(model_start, model_end - model_start) : std::string_view{};
+            return std::string(code) + " · 按预设生成 " + std::string(model) + "。左右键、F7 或手柄 X 键可切换收藏。";
+        }
+    }
     if (key.ends_with("stars/unstars the base model.")) {
         if (const auto sep = key.find(" | Spawn '"); sep != std::string_view::npos) {
             const auto code = key.substr(0u, sep);
@@ -3438,7 +3450,7 @@ std::string MenuI18n::collect_active_utf8_corpus() const {
         corpus += "未知角色物品服饰套件穿搭预设场景已加载";
         // Dynamic pattern glyphs used in translate_zh_cn_dynamic
         corpus += "最近生成的载具刷车器收藏管理已生成物体自定义预设书签已存地点配置脚本附近保镖莱昂尼达地标动作场景表情全部世界行人衣柜物品删除示例模组个菜单项界面语言已应用调校灯光分组车漆设置车牌安装卸载重载浏览并出分类一键重新辆满状态整备自动进清理旧无敌氮气加速追踪器改装件警笛远光污渍引擎耐久";
-        corpus += "原厂预览图显示基础车型选择回车将“”第章主线角色任务联系人剧情流程节点活跃目录未命名我的车库搜索动物命名暂停力量体能专注均设为级训练等级实时生命值整数不可用该选项当前不在页面上绑定保留恢复冲突键也是热生效条件始终仅步行副方块移除进入检查注册状态原生表中刷新流式动作包动画未能播放存入转账特殊变体隐藏含扩展方案跳过排队重命名";
+        corpus += "原厂预览图显示基础车型选择或预设回车将“”第章主线角色任务联系人剧情流程节点活跃目录未命名我的车库搜索动物命名暂停力量体能专注均设为级训练等级实时生命值整数不可用该选项当前不在页面上绑定保留恢复冲突键也是热生效条件始终仅步行副方块移除进入检查注册状态原生表中刷新流式动作包动画未能播放存入转账特殊变体隐藏含扩展方案跳过排队重命名";
         corpus += "×米左右中大小号宽窄版匝道国道州际公路（）";
         corpus += "运行时预设部件项未收录特色实时引擎拒绝生成超时未知原因已追踪服装移除失败排队请求就绪匹配字典流索引片段时长秒；：·—‘’";
         corpus += "已拦截请等待流式卸载冷却防止连续重启任务导致崩溃达运行脚本数量上限先禁用一个示例超过大小限制载具主角切换中止保镖器不可用应用配置开关离线模式将车牌文字设为环境滤镜暂停活跃节点内再按一次跳过剧情代码完成超时空闲若车辆卡在搬家卡车中可尝试轻点倒车脱困推进至此独立存档位启动跟随游戏提示警笛转账无法从以下账户扣款存入物体未加载任务捕获句柄角色模型变形返回当前玩家自定义子菜单注册来源处于状态同名副本读取时间戳刷新安装并启用写入星标套件套配常见尺寸道具收藏全部主线";

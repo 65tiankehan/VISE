@@ -13,6 +13,16 @@ namespace vise_menu {
 inline constexpr double kOutfitCollectionReleaseDelay = 2.0;
 inline constexpr double kWardrobeRestoreReapplyDelay = 0.35;
 inline constexpr std::size_t kMaxDeferredOutfitCollections = 8u;
+inline constexpr int kVehiclePresetSettleTicks = 4;
+inline constexpr double kSameVehicleVariantDebounce = 0.120;
+
+struct VehiclePreviewCreatePlan {
+    uint64_t create_key = 0u;
+    bool preset_hash_mode = false;
+    bool post_spawn_apply_preset = false;
+};
+
+[[nodiscard]] VehiclePreviewCreatePlan plan_vehicle_preview_create(HoverPreviewTarget target) noexcept;
 
 struct DeferredOutfitCollection {
     uint32_t handle = 0xFFFFu;
@@ -109,7 +119,7 @@ public:
     [[nodiscard]] bool has_pinned_task() const noexcept;
 
 private:
-    enum class Phase { Debounce, LoadingModel, Submitting, Creating, Visible, Finished };
+    enum class Phase { Debounce, LoadingModel, Submitting, Creating, SettlingPreset, Visible, Finished };
 
     struct PendingRestoreReapply {
         bool active = false;
@@ -125,7 +135,7 @@ private:
 
     void release_model(const natives::Invoker& inv);
     void delete_entity(const natives::Invoker& inv, HoverPreviewKind kind, vise::NativeHandle entity);
-    void clear_entity(const natives::Invoker& inv);
+    void clear_entity(const natives::Invoker& inv, bool keep_model = false);
     void strip_previewed_wardrobe(const natives::Invoker& inv, vise::NativeHandle ped,
                                   const std::vector<uint32_t>& categories,
                                   const std::vector<uint32_t>& items);
@@ -145,8 +155,11 @@ private:
     bool activated_ = false;
     double elapsed_ = 0.0;
     uint64_t requested_model_ = 0u;
+    uint64_t turntable_model_ = 0u;
+    bool same_model_variant_switch_ = false;
+    int preset_settle_ticks_ = 0;
     scarlett::AsyncEntityTask task_{};
-    HoverPreviewKind task_kind_ = HoverPreviewKind::None;
+    HoverPreviewTarget task_target_{};
     vise::NativeHandle entity_{};
     vise::NativeHandle owner_{};
     float heading_ = 0.0f;

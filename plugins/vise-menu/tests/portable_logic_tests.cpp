@@ -621,6 +621,12 @@ void test_vehicle_catalog() {
     CHECK(find_vehicle_variant("lowline", 0x25A217E7u) != nullptr);
     CHECK(find_vehicle_variant("montagne", 0x25A217E7u) == nullptr);
     CHECK(find_vehicle_variant("montagne", 0u) == nullptr);
+    CHECK(!is_cross_category_vehicle_variant(*find_vehicle_variant("tempesta", 0x015C91B5u)));
+    CHECK(is_cross_category_vehicle_variant(*find_vehicle_variant("montagne", 0xB6213FB3u)));
+    CHECK(vehicle_category_spawn_count(*find_vehicle_category("veh_cat_super")) == 8u);
+    CHECK(vehicle_category_spawn_count(*find_vehicle_category("veh_cat_emergency")) == 42u);
+    CHECK(vehicle_category_spawn_count(*find_vehicle_category("veh_cat_service")) == 11u);
+    CHECK(vehicle_category_spawn_count(*find_vehicle_category("veh_cat_military")) == 10u);
     const auto* first = find_catalog_vehicle_by_model(kVehicleCatalog[0].model);
     CHECK(first != nullptr && std::string_view(first->model) == kVehicleCatalog[0].model);
     CHECK(find_catalog_vehicle_by_hash(natives::model_hash64(kVehicleCatalog[0].model)) == first);
@@ -4988,6 +4994,14 @@ void test_vehicle_spawn_task_arguments() {
     };
     CHECK(call.ctx.arg_count == std::size(expected));
     CHECK(std::equal(std::begin(expected), std::end(expected), call.ctx.args));
+
+    constexpr uint64_t preset_hash = 0x2F56BEA2ull;
+    const auto preset_call = vise_menu::scarlett::make_vehicle_create_task_call(
+        preset_hash, {1.5f, -2.0f, 3.25f}, -0.5f, token, true);
+    CHECK(preset_call.ctx.arg_count == std::size(expected));
+    CHECK(preset_call.ctx.args[0] == preset_hash);
+    CHECK(preset_call.ctx.args[8] == 0x0001000000000000ull);
+    CHECK(preset_call.ctx.args[13] == token);
 }
 
 void test_kbd_nav_poller_text_input_and_repeat() {
@@ -6773,14 +6787,23 @@ void test_zh_cn_override_prefix_precedence_and_v101_i18n() {
     check_zh("Garage copy cancelled: wrong vehicle model", "车库复制已取消：载具模型不匹配");
     check_zh("Garage copy cancelled: tracker still present", "车库复制已取消：追踪器仍存在");
     check_zh("Garage copy cancelled: could not verify installed parts", "车库复制已取消：无法校验已安装部件");
-    check_zh("Read: 0xD6B5257B | Devil's Rope Gauntlet", "读取：0xD6B5257B · Devil's Rope Gauntlet");
+    check_zh("Read: 0xD6B5257B | Devil's Rope Gauntlet", "读取：0xD6B5257B · 恶魔之绳铁腕");
     check_zh("Preset: 0x12345678", "预设：0x12345678");
     check_zh("Saved vehicle: MyCar | Parts only", "已保存载具：MyCar · 仅部件");
     check_zh("Saved vehicle: MyCar | Read: 0xD6B5257B | Devil's Rope Gauntlet",
-             "已保存载具：MyCar · 读取：0xD6B5257B · Devil's Rope Gauntlet");
+             "已保存载具：MyCar · 读取：0xD6B5257B · 恶魔之绳铁腕");
     check_zh("gauntlet4 | Parts only", "gauntlet4 · 仅部件");
     check_zh("gauntlet4 | Preset: 0xD6B5257B | Devil's Rope Gauntlet",
-             "gauntlet4 · 预设：0xD6B5257B · Devil's Rope Gauntlet");
+             "gauntlet4 · 预设：0xD6B5257B · 恶魔之绳铁腕");
+    check_zh("emerus | Choose stock or factory preset. Left/Right, F7, or Gamepad X stars/unstars.",
+             "emerus · 选择基础车型或原厂预设。左右键、F7 或手柄 X 键可切换收藏。");
+    check_zh("gauntlet4:0xD6B5257B | Spawn 'gauntlet4' with its preset. Left/Right, F7, or Gamepad X stars/unstars.",
+             "gauntlet4:0xD6B5257B · 按预设生成 gauntlet4。左右键、F7 或手柄 X 键可切换收藏。");
+    check_zh("BASE MODEL", "基础车型预览");
+    check_zh("Devil's Rope Gauntlet", "恶魔之绳铁腕");
+    check_zh("Alpha Bison", "头领野牛");
+    check_zh("Enforcer Coquette", "执法者科奎特");
+    check_zh("Valiant Tempesta", "英勇风暴");
     check_zh("FACTORY PRESET | MyCar", "出厂预设 · MyCar");
     check_zh("[Saved] No factory preset", "[已保存] 不使用出厂预设");
     check_zh("[Saved] Captured 0x12345678", "[已保存] 已捕获 0x12345678");
