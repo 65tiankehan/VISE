@@ -6762,6 +6762,34 @@ void test_zh_cn_override_prefix_precedence_and_v101_i18n() {
     check_zh("Applied toggles for loadout 'Cruise' (offline)", "已应用配置开关“Cruise”（离线模式）");
     check_zh("FAVORITES (4)", "收藏 (4)");
     check_zh("ALL STORY MISSIONS (35)", "全部主线任务 (35)");
+
+    // v1.2.0 garage factory preset, clone, and restore-verification UI/toasts.
+    check_zh("Factory Preset", "出厂预设");
+    check_zh("No factory preset", "不使用出厂预设");
+    check_zh("Parts only", "仅部件");
+    check_zh("Vehicle data not ready. Try again in a moment.", "载具数据尚未就绪，请稍后再试。");
+    check_zh("Unverified preset. Restoring saved parts only.", "预设未经验证，仅恢复已保存的部件。");
+    check_zh("Could not update garage entry", "无法更新车库条目");
+    check_zh("Garage copy cancelled: wrong vehicle model", "车库复制已取消：载具模型不匹配");
+    check_zh("Garage copy cancelled: tracker still present", "车库复制已取消：追踪器仍存在");
+    check_zh("Garage copy cancelled: could not verify installed parts", "车库复制已取消：无法校验已安装部件");
+    check_zh("Read: 0xD6B5257B | Devil's Rope Gauntlet", "读取：0xD6B5257B · Devil's Rope Gauntlet");
+    check_zh("Preset: 0x12345678", "预设：0x12345678");
+    check_zh("Saved vehicle: MyCar | Parts only", "已保存载具：MyCar · 仅部件");
+    check_zh("Saved vehicle: MyCar | Read: 0xD6B5257B | Devil's Rope Gauntlet",
+             "已保存载具：MyCar · 读取：0xD6B5257B · Devil's Rope Gauntlet");
+    check_zh("gauntlet4 | Parts only", "gauntlet4 · 仅部件");
+    check_zh("gauntlet4 | Preset: 0xD6B5257B | Devil's Rope Gauntlet",
+             "gauntlet4 · 预设：0xD6B5257B · Devil's Rope Gauntlet");
+    check_zh("FACTORY PRESET | MyCar", "出厂预设 · MyCar");
+    check_zh("[Saved] No factory preset", "[已保存] 不使用出厂预设");
+    check_zh("[Saved] Captured 0x12345678", "[已保存] 已捕获 0x12345678");
+    check_zh("Captured 0x12345678", "已捕获 0x12345678");
+    check_zh("Updated factory preset: MyCar", "已更新出厂预设：MyCar");
+    check_zh("Spawned & entered Progen Emerus (missing: 2, extra: 1)",
+             "已生成并进入：艾梅鲁斯（缺失：2，多余：1）");
+    check_zh("Spawned MyCar (preset or kit not confirmed)", "已生成：MyCar（预设或套件未确认）");
+    check_zh("Spawned & entered MyCar (check plate or stance)", "已生成并进入：MyCar（请检查车牌或姿态）");
 }
 
 } // namespace

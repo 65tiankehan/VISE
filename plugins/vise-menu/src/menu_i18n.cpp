@@ -1810,11 +1810,102 @@ std::string zh_menu_fields(std::string_view key) {
         replace(v, " active", " 个活跃");
         return "剧情流程已刷新（" + v + "）";
     }
+    const auto tr_garage_preset = [&](V part) -> std::string {
+        if (part == "Parts only") return "仅部件";
+        for (const auto& [pre, zh_pre] : {std::pair<V, V>{"Read: 0x", "读取：0x"},
+                                          std::pair<V, V>{"Preset: 0x", "预设：0x"}}) {
+            if (!part.starts_with(pre) || part.size() <= pre.size()) continue;
+            const auto tail = part.substr(pre.size());
+            if (const auto sep = tail.find(" | "); sep != V::npos && sep > 0u) {
+                return std::string(zh_pre) + std::string(tail.substr(0u, sep)) + " · " + tr(tail.substr(sep + 3u));
+            }
+            return std::string(zh_pre) + std::string(tail);
+        }
+        return {};
+    };
+    const auto split_garage_preset = [&](V text, V& head, std::string& preset_zh) -> bool {
+        if (text.ends_with(" | Parts only") && text.size() > 13u) {
+            head = text.substr(0u, text.size() - 13u);
+            preset_zh = "仅部件";
+            return true;
+        }
+        for (V marker : {" | Read: 0x", " | Preset: 0x"}) {
+            if (const auto pos = text.rfind(marker); pos != V::npos && pos > 0u) {
+                preset_zh = tr_garage_preset(text.substr(pos + 3u));
+                if (!preset_zh.empty()) {
+                    head = text.substr(0u, pos);
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    if (auto preset = tr_garage_preset(key); !preset.empty() && key != "Parts only") {
+        return preset;
+    }
+    if (key.starts_with("Saved vehicle: ") && key.size() > 15u) {
+        V name;
+        std::string preset_zh;
+        if (split_garage_preset(key.substr(15u), name, preset_zh)) {
+            return "已保存载具：" + std::string(name) + " · " + preset_zh;
+        }
+    }
+    {
+        V head;
+        std::string preset_zh;
+        if (split_garage_preset(key, head, preset_zh)) {
+            return std::string(head) + " · " + preset_zh;
+        }
+    }
+    if (key.starts_with("FACTORY PRESET | ") && key.size() > 17u) {
+        return "出厂预设 · " + std::string(key.substr(17u));
+    }
+    if (key.starts_with("[Saved] ") && key.size() > 8u) {
+        const auto label = key.substr(8u);
+        if (label.starts_with("Captured 0x") && label.size() > 11u) {
+            return "[已保存] 已捕获 " + std::string(label.substr(9u));
+        }
+        return "[已保存] " + tr(label);
+    }
+    if (key.starts_with("Captured 0x") && key.size() > 11u) {
+        return "已捕获 " + std::string(key.substr(9u));
+    }
+    for (const auto& [pre, zh_pre] : {std::pair<V, V>{"Spawned & entered ", "已生成并进入："},
+                                      std::pair<V, V>{"Spawned ", "已生成："}}) {
+        if (!key.starts_with(pre) || key.size() <= pre.size()) continue;
+        const auto rest = key.substr(pre.size());
+        if (rest.ends_with(")")) {
+            constexpr V miss_tag = " (missing: ";
+            constexpr V extra_tag = ", extra: ";
+            if (const auto mp = rest.rfind(miss_tag); mp != V::npos && mp > 0u) {
+                const auto inner = rest.substr(mp + miss_tag.size(), rest.size() - (mp + miss_tag.size()) - 1u);
+                if (const auto ep = inner.find(extra_tag); ep != V::npos) {
+                    const auto miss_n = inner.substr(0u, ep);
+                    const auto extra_n = inner.substr(ep + extra_tag.size());
+                    if (num(miss_n) && num(extra_n)) {
+                        return std::string(zh_pre) + tr(rest.substr(0u, mp)) +
+                               "（缺失：" + std::string(miss_n) + "，多余：" + std::string(extra_n) + "）";
+                    }
+                }
+            }
+        }
+        constexpr V preset_suffix = " (preset or kit not confirmed)";
+        if (rest.ends_with(preset_suffix) && rest.size() > preset_suffix.size()) {
+            return std::string(zh_pre) + tr(rest.substr(0u, rest.size() - preset_suffix.size())) +
+                   "（预设或套件未确认）";
+        }
+        constexpr V plate_suffix = " (check plate or stance)";
+        if (rest.ends_with(plate_suffix) && rest.size() > plate_suffix.size()) {
+            return std::string(zh_pre) + tr(rest.substr(0u, rest.size() - plate_suffix.size())) +
+                   "（请检查车牌或姿态）";
+        }
+    }
     static constexpr std::pair<V, V> extra_prefixes[] = {
         {"Key binding removed: ", "已移除按键绑定："},
         {"Key binding unavailable: ", "按键绑定不可用："},
         {"Not bound: ", "未绑定按键："},
         {"Saved vehicle: ", "已保存载具："},
+        {"Updated factory preset: ", "已更新出厂预设："},
         {"Deleted garage vehicle: ", "已删除车库载具："},
         {"Renamed to ", "已重命名为："},
         {"Saved prop set: ", "已保存物体方案："},
@@ -3351,6 +3442,7 @@ std::string MenuI18n::collect_active_utf8_corpus() const {
         corpus += "×米左右中大小号宽窄版匝道国道州际公路（）";
         corpus += "运行时预设部件项未收录特色实时引擎拒绝生成超时未知原因已追踪服装移除失败排队请求就绪匹配字典流索引片段时长秒；：·—‘’";
         corpus += "已拦截请等待流式卸载冷却防止连续重启任务导致崩溃达运行脚本数量上限先禁用一个示例超过大小限制载具主角切换中止保镖器不可用应用配置开关离线模式将车牌文字设为环境滤镜暂停活跃节点内再按一次跳过剧情代码完成超时空闲若车辆卡在搬家卡车中可尝试轻点倒车脱困推进至此独立存档位启动跟随游戏提示警笛转账无法从以下账户扣款存入物体未加载任务捕获句柄角色模型变形返回当前玩家自定义子菜单注册来源处于状态同名副本读取时间戳刷新安装并启用写入星标套件套配常见尺寸道具收藏全部主线";
+        corpus += "出厂预设仅部件读取捕获更新缺失多余或套件未确认请检查车牌姿态，";
     }
     if (const auto ov_it = overrides_.find(active_language_); ov_it != overrides_.end()) {
         for (const auto& [k, v] : ov_it->second.strings) {
