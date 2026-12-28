@@ -734,8 +734,11 @@ struct GameUiRuntime {
     std::atomic<uint64_t> phone_home_session{0u};
     std::atomic<bool> phone_home_bound_seen{false};
     // Offset from the registered object's fields (+8), selected by a validated clear.
+    // Locked once live grid items (0x5E564F80) are observed at that offset so nearby
+    // wrapper lists (such as _homeScreenReminderList at +0x30) never hijack it.
     // The script class layout survives home recreation; reset when hooks/runtime reset.
     std::atomic<uint64_t> phone_grid_offset{0x28u};
+    std::atomic<bool> phone_grid_offset_locked{false};
     std::atomic<uint64_t> phone_contacts_obj{0u};
     std::atomic<uint64_t> phone_messenger_obj{0u};
     std::atomic<uint32_t> phone_messenger_focused_conv{0u};
@@ -877,6 +880,13 @@ struct GameUiRuntime {
     // nothing claimed (an app that shows no screen of its own); a release under
     // another token, with nothing claimed, leaves it.
     std::atomic<uint32_t> phone_nav_paused_app{0u};
+    // Steady-clock timestamp (ms) when the current launch hold was set, so a
+    // dropped launch whose app never claims an overlay auto-expires and never
+    // freezes home-screen paging permanently.
+    std::atomic<uint64_t> phone_nav_paused_since_ms{0u};
+    // Set by flush_phone_apps when a grid fill finishes with no focused tile,
+    // consumed by phone_nav_tick on the game thread to arm focus_wait.
+    std::atomic<bool> phone_nav_arm_focus{false};
     // A key turn keeps the column through the view's focus reset after the
     // refill (the focus pick detour, on a UI thread). phone_column_turn: the
     // slot the turn came from (bits 0-7), Down (bit 8), the new page's tile
@@ -1263,7 +1273,7 @@ struct GameUiRuntime {
     std::mutex picture_mutex; // guards `pictures` and `aliases`
     std::mutex picture_write_mutex; // serializes store changes across script and map calls
     // picture_load and picture_rgba share these, for all scripts and plugins.
-    static constexpr std::size_t max_pictures = 64u;
+    static constexpr std::size_t max_pictures = 256u;
     std::array<PictureEntry, max_pictures> pictures{};
     std::array<PictureAlias, 16> aliases{};
     std::mutex track_mutex;

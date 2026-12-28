@@ -1510,7 +1510,7 @@ bool test_picture_table_holds_64()
     std::memcpy(g_fake.store.data(), &vtable, sizeof(vtable));
     const auto* api = make_game_ui_api(runtime);
 
-    CHECK(runtime.pictures.size() == 64u);
+    CHECK(runtime.pictures.size() == 256u);
     const std::array<uint8_t, 8> pixels{10, 20, 30, 255, 40, 50, 60, 255};
     std::vector<uint64_t> keys;
     for (std::size_t i = 0u; i < runtime.pictures.size(); ++i) {
@@ -13713,6 +13713,169 @@ bool test_settings_pages_api()
     return true;
 }
 
+bool test_phone_reminder_clear_and_focus_recovery()
+{
+    reset_fake();
+    game_ui_text_reset();
+    GameUiRuntime runtime{};
+    configure_runtime(runtime, nullptr);
+    runtime.phone_symbols_ok = true;
+    runtime.phone_event_symbols_ok = true;
+    game_ui_phone_hook_install(
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original));
+    game_ui_set_phone_ready(runtime, true);
+    game_ui_set_phone_events_ready(runtime, true);
+    const auto peek = +[](uint32_t, void* ev) -> uint8_t {
+        return ev && *static_cast<const uint32_t*>(ev) != 0u ? 1u : 0u;
+    };
+    game_ui_phone_event_original().store(reinterpret_cast<void*>(peek));
+    const auto* api = make_game_ui_api(runtime);
+
+    alignas(8) uint8_t home[0x100]{};
+    alignas(8) uint8_t home_class[0x80]{};
+    alignas(8) uint8_t app_list[0x20]{};
+    alignas(8) uint8_t app_array[0x100]{};
+    alignas(8) uint8_t rem_list[0x20]{};
+    alignas(8) uint8_t rem_array[0x100]{};
+    alignas(8) uint8_t wrappers[2][0x20]{};
+    alignas(8) uint8_t items[2][0x30]{};
+    alignas(8) uint8_t wrapper_class[0x80]{};
+    alignas(8) uint8_t item_class[0x80]{};
+    *reinterpret_cast<void**>(home) = home_class;
+    *reinterpret_cast<uint32_t*>(home_class + 0x18u) = 0x910D6A0Fu;
+    // 1.0.2.1 layout: +0x28 is _homeScreenDynamicAppList, +0x30 is _homeScreenReminderList.
+    // Both share wrapper class 0x3300F2B0 and stride 8.
+    *reinterpret_cast<void**>(home + 8u + 0x28u) = app_list;
+    *reinterpret_cast<void**>(home + 8u + 0x30u) = rem_list;
+    *reinterpret_cast<void**>(app_list + 8u) = app_array;
+    *reinterpret_cast<uint32_t*>(app_list + 0x10u) = 2u;
+    *reinterpret_cast<uint32_t*>(app_list + 0x14u) = 1u;
+    *reinterpret_cast<uint32_t*>(app_array + 0x8u) = 2u;
+    *reinterpret_cast<uint32_t*>(app_array + 0xCu) = 16u;
+    *reinterpret_cast<uint32_t*>(app_array + 0x10u) = 8u;
+    *reinterpret_cast<uint32_t*>(app_array + 0x14u) = 1u;
+    *reinterpret_cast<void**>(app_array + 0x20u) = wrapper_class;
+    *reinterpret_cast<void**>(rem_list + 8u) = rem_array;
+    *reinterpret_cast<uint32_t*>(rem_list + 0x10u) = 0u;
+    *reinterpret_cast<uint32_t*>(rem_list + 0x14u) = 1u;
+    *reinterpret_cast<uint32_t*>(rem_array + 0x8u) = 0u;
+    *reinterpret_cast<uint32_t*>(rem_array + 0xCu) = 4u;
+    *reinterpret_cast<uint32_t*>(rem_array + 0x10u) = 8u;
+    *reinterpret_cast<uint32_t*>(rem_array + 0x14u) = 1u;
+    *reinterpret_cast<void**>(rem_array + 0x20u) = wrapper_class;
+    *reinterpret_cast<uint32_t*>(wrapper_class + 0x18u) = 0x3300F2B0u;
+    *reinterpret_cast<uint32_t*>(item_class + 0x18u) = 0x5E564F80u;
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        *reinterpret_cast<void**>(wrappers[i]) = wrapper_class;
+        *reinterpret_cast<void**>(wrappers[i] + 8u) = items[i];
+        *reinterpret_cast<void**>(items[i]) = item_class;
+        *reinterpret_cast<uint32_t*>(items[i] + 8u) = 0x1000u + i;
+        *reinterpret_cast<uint32_t*>(items[i] + 0xCu) = 0x2000u + i;
+        *reinterpret_cast<uint64_t*>(items[i] + 0x10u) = 0x3000u + i;
+        items[i][0x19u] = 1u;
+        *reinterpret_cast<void**>(app_array + 0x28u + i * 8u) = wrappers[i];
+    }
+
+    uint64_t reg_args[2] = {0x5AF9E133ull, reinterpret_cast<uint64_t>(home)};
+    void* reg_cell[1] = {reg_args};
+    game_ui_phone_register_object(reg_cell, nullptr);
+
+    // 1) Pre-lock: clearing _homeScreenReminderList (+0x30) must be rejected when +0x28 is valid.
+    uint64_t rem_clear[1] = {reinterpret_cast<uint64_t>(home) + 8u + 0x30u};
+    void* rem_clear_cell[1] = {rem_clear};
+    CHECK(!runtime.phone_grid_offset_locked.load());
+    game_ui_phone_array_cleared(rem_clear_cell, nullptr);
+    CHECK(!runtime.phone_fill_active.load());
+    CHECK(runtime.phone_grid_offset.load() == 0x28u);
+
+    // 2) Fill +0x28 with a custom app -> locks phone_grid_offset to 0x28.
+    uint32_t app_id = 0u;
+    CHECK(api->phone_app_add(api->ctx, "lx_test", "LX", 0xABCDull, &app_id) == VISE_OK);
+    uint64_t app_clear[1] = {reinterpret_cast<uint64_t>(home) + 8u + 0x28u};
+    void* app_clear_cell[1] = {app_clear};
+    uint64_t text_args[3] = {0u, 0xA7853678ull, 0u};
+    void* text_cell[1] = {text_args};
+    game_ui_phone_array_cleared(app_clear_cell, nullptr);
+    game_ui_phone_text_created(text_cell, nullptr);
+    CHECK(runtime.phone_grid_offset_locked.load());
+    CHECK(*reinterpret_cast<uint32_t*>(app_list + 0x10u) == 3u);
+
+    // Post-lock: clearing +0x30 is rejected even if +0x28 were temporarily null,
+    // and never wipes pagination or custom app added flags.
+    *reinterpret_cast<void**>(home + 8u + 0x28u) = nullptr;
+    game_ui_phone_array_cleared(rem_clear_cell, nullptr);
+    CHECK(!runtime.phone_fill_active.load());
+    CHECK(runtime.phone_grid_offset.load() == 0x28u);
+    CHECK(runtime.phone_pages.grid_filled);
+    *reinterpret_cast<void**>(home + 8u + 0x28u) = app_list;
+
+    // 3) Reopen phone without any 984750E7 focus event: focus_wait waits while
+    // enable_inputs == 0, then automatically synchronizes slot 0 once inputs enable.
+    static bool no_keys = false;
+    game_ui_set_phone_key_source(+[](int) noexcept { return no_keys; });
+    uint64_t unreg_args[1] = {reinterpret_cast<uint64_t>(home)};
+    void* unreg_cell[1] = {unreg_args};
+    game_ui_phone_unregister_object(unreg_cell, nullptr);
+    game_ui_game_thread_tick(runtime);
+    *reinterpret_cast<uint32_t*>(app_list + 0x10u) = 2u;
+    *reinterpret_cast<uint32_t*>(app_array + 0x8u) = 2u;
+    home[8u + 0x40u] = 0u; // inputs disabled during raise animation
+    game_ui_phone_register_object(reg_cell, nullptr);
+    game_ui_phone_array_cleared(app_clear_cell, nullptr);
+    game_ui_phone_text_created(text_cell, nullptr);
+    vise_gameui_phone_state_v1 state{};
+    state.size = sizeof(state);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.focused_slot == -1);
+    for (int i = 0; i < 35; ++i)
+        game_ui_game_thread_tick(runtime);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.focused_slot == -1);
+    home[8u + 0x40u] = 1u; // inputs enabled
+    for (int i = 0; i < 6; ++i)
+        game_ui_game_thread_tick(runtime);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.focused_slot == 0 &&
+          state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_STOCK_APP &&
+          state.focused_app_id == 0x1000u);
+
+    // 4) Hashed mod token (e.g. rgvi_phone) releasing with no active overlay clears hold.
+    uint32_t opened = 0u;
+    CHECK(api->phone_open_app(api->ctx, app_id, nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, app_id, &opened) == VISE_OK && opened == app_id);
+    CHECK(runtime.phone_nav_paused.load());
+    CHECK(api->phone_overlay_set(api->ctx, 0x88776655u, 0, nullptr) == VISE_OK);
+    CHECK(!runtime.phone_nav_paused.load());
+
+    // 5) Dropped launch safety auto-expiry: hold expires after 1.5s if no overlay claims,
+    //    but never expires while an overlay is active.
+    CHECK(api->phone_open_app(api->ctx, app_id, nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, app_id, &opened) == VISE_OK && opened == app_id);
+    CHECK(runtime.phone_nav_paused.load());
+    const uint64_t original_since = runtime.phone_nav_paused_since_ms.load();
+    CHECK(original_since > 2000u);
+    CHECK(api->phone_overlay_set(api->ctx, app_id, 1, "LX") == VISE_OK);
+    runtime.phone_nav_paused_since_ms.store(original_since - 10000u, std::memory_order_release);
+    game_ui_game_thread_tick(runtime);
+    CHECK(runtime.phone_nav_paused.load());
+    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
+    CHECK(!runtime.phone_nav_paused.load());
+
+    CHECK(api->phone_open_app(api->ctx, app_id, nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, app_id, &opened) == VISE_OK && opened == app_id);
+    CHECK(runtime.phone_nav_paused.load());
+    const uint64_t dropped_since = runtime.phone_nav_paused_since_ms.load();
+    runtime.phone_nav_paused_since_ms.store(dropped_since - 1600u, std::memory_order_release);
+    game_ui_game_thread_tick(runtime);
+    CHECK(!runtime.phone_nav_paused.load());
+
+    game_ui_set_phone_key_source(nullptr);
+    game_ui_phone_event_original().store(nullptr);
+    game_ui_set_phone_ready(runtime, false);
+    return true;
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 2 && std::string_view(argv[1]) == "--map-sprite-variants")
@@ -13789,6 +13952,7 @@ int main(int argc, char** argv)
         !test_phone_screen_rect_and_open_state() ||
         !test_phone_lifecycle_and_overlay_interop() ||
         !test_phone_grid_fill_close_publishes_overlay_clear() ||
+        !test_phone_reminder_clear_and_focus_recovery() ||
         !test_phone_home_gc_relocation_and_tagged_headers() ||
         !test_teardown_clears_active_runtime_and_null_image_base() ||
         !test_pause_plugin_callbacks() ||
