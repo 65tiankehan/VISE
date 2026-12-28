@@ -10,7 +10,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **VISE Studio (`tools/vise-studio/`):** adds an MIT open-source Rust + Tauri v2 visual 3D asset workbench for GTA VI 1.0.2.1 with 5 task modes (Explorer & Archive + `Ctrl+K`, Model/Vehicle/Prop + WebGL2 3D PBR viewport & W/E/R gizmos + Blender 4.x live GLB bridge, Texture & Material `.ttpf`/BC1–BC7/`.dgtex`, Animation & Rig `.zcd`/`.mrf`/FK pose, and World/Map & Tuning `.zmap`/TimeCycle/Weapons/PSIN `.vpatch.json` + 1-click `vise.website` ZIP packager) plus atomic Push Live via DevBridge.
 - **Antivirus Help in VISE Manager (`tools/vise-manager/`, #579):** when Windows Defender or another antivirus blocks a VISE or Manager update that matches the release checksum, the Manager shows which locations to exclude, opens the Windows Security exclusions page and offers to try again. It never adds an exclusion itself.
+
+### Fixed
+
+- **Black mid-distance models from replaced drawable dictionaries (`plugins/vise-vfs/`, #588):** mount intercept and late rebind keep the archive external texture list (`0x97C27D974803FFEC`) for `.zdr`, `.zft`, and `.zdd`. Loose `.zdd` LOD bundles such as `*_slod_children.zdd` stay textured farther from the camera.
+- **Story saves when the title jumps land in `tequila_native.dll` (`core/src/core_dll.cpp`, #580):** treats `tequila_native.dll` as a save-function owner, the same way as the other service DLLs, so the nine title jumps that land inside that DLL install the story blob (#508 follow-up).
+- **Custom Conversations in Messages (`core/`, #554, #578):** the conversation with the newest text now stands at the top of the Messages list instead of the bottom, and one custom conversation opens after another without going through one of the game's own first.
+- **Settings rows that follow another row (`core/`, #587):** a native settings row can stay hidden until another row on the same page is inside a value range. The check runs inside the menu, so it still applies while plugin ticks are stopped.
+- **Tequila-native textures and added textures on file-reading runners (`plugins/vise-textures/`, #593):** `.dgtex` replacements and added textures are served through `tequila_native.dll` as well as `hustler_game.dll`, including overlapped reads on runners that do not import `CreateIoCompletionPort`.
 
 ## [1.2.0] - 2026-12-28
 
