@@ -68,6 +68,19 @@ impl ViseError {
     pub fn hub(msg: impl Into<String>) -> Self {
         Self::new("hub", msg)
     }
+    pub fn blocked_file(name: &str, e: std::io::Error) -> Self {
+        let what = if e.kind() == std::io::ErrorKind::NotFound {
+            format!("{} disappeared right after it was written. Windows Defender or another antivirus probably quarantined it.", name)
+        } else if cfg!(windows) && matches!(e.raw_os_error(), Some(225 | 226)) {
+            format!("Windows Defender or another antivirus blocked {}.", name)
+        } else {
+            return e.into();
+        };
+        Self::new("antivirus", format!("{} Check Windows Security > Protection History for details.", what))
+    }
+    pub fn is_antivirus(&self) -> bool {
+        self.kind == "antivirus"
+    }
 }
 
 impl fmt::Display for ViseError {
@@ -150,6 +163,7 @@ pub struct ReleaseInfo {
     pub asset_size: u64,
     pub prerelease: bool,
     pub sha256_url: Option<String>,
+    pub signature_url: Option<String>,
     #[serde(default)]
     pub kelvaroq_asset_name: Option<String>,
     #[serde(default)]
@@ -168,6 +182,7 @@ pub struct ManagerReleaseInfo {
     pub asset_url: String,
     pub asset_size: u64,
     pub sha256_url: Option<String>,
+    pub signature_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

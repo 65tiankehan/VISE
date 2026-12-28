@@ -2065,25 +2065,24 @@
       groups.get(f.group).push(f);
     });
 
-    $("#config-guided-groups").innerHTML = Array.from(groups.entries())
-      .map(([group, fields]) => {
-        const rows = fields
-          .map((f) => {
-            const k = `${f.section}.${f.key}`;
-            const cur = state.guidedDraft[k] ?? f.default;
-            let ctrl = "";
-            if (f.kind === "bool") {
-              const checked = ["true", "1", "yes", "on"].includes(String(cur).toLowerCase());
-              ctrl = `<label class="geo-switch"><input type="checkbox" data-ini-key="${esc(k)}" ${checked ? "checked" : ""}><span class="geo-track"></span></label>`;
-            } else if (f.kind === "select") {
-              const opts = f.options.includes(cur) ? f.options : [...f.options, cur];
-              ctrl = `<select class="ctrl-input" data-ini-key="${esc(k)}">${opts
-                .map((o) => `<option value="${esc(o)}" ${o === cur ? "selected" : ""}>${esc(o)}</option>`)
-                .join("")}</select>`;
-            } else {
-              ctrl = `<input type="number" class="ctrl-input" data-ini-key="${esc(k)}" min="${f.min}" max="${f.max}" value="${esc(cur)}">`;
-            }
-            return `
+    const groupHtml = (group, fields) => {
+      const rows = fields
+        .map((f) => {
+          const k = `${f.section}.${f.key}`;
+          const cur = state.guidedDraft[k] ?? f.default;
+          let ctrl = "";
+          if (f.kind === "bool") {
+            const checked = ["true", "1", "yes", "on"].includes(String(cur).toLowerCase());
+            ctrl = `<label class="geo-switch"><input type="checkbox" data-ini-key="${esc(k)}" ${checked ? "checked" : ""}><span class="geo-track"></span></label>`;
+          } else if (f.kind === "select") {
+            const opts = f.options.includes(cur) ? f.options : [...f.options, cur];
+            ctrl = `<select class="ctrl-input" data-ini-key="${esc(k)}">${opts
+              .map((o) => `<option value="${esc(o)}" ${o === cur ? "selected" : ""}>${esc(o)}</option>`)
+              .join("")}</select>`;
+          } else {
+            ctrl = `<input type="number" class="ctrl-input" data-ini-key="${esc(k)}" min="${f.min}" max="${f.max}" value="${esc(cur)}">`;
+          }
+          return `
               <div class="cfg-row">
                 <div>
                   <div class="cfg-title">${esc(f.title)}</div>
@@ -2091,10 +2090,31 @@
                 </div>
                 ${ctrl}
               </div>`;
-          })
-          .join("");
-        return `<div class="cfg-group"><h3>${esc(group)}</h3>${rows}</div>`;
-      })
+        })
+        .join("");
+      return `<div class="cfg-group" data-cfg-group="${esc(group)}"><h3>${esc(group)}</h3>${rows}</div>`;
+    };
+
+    // Runtime (4) stays left. In-Game (3) and Luau Runtime (2) share the right
+    // column so neither side exceeds five compact rows.
+    const columnNames = [["Runtime"], ["In-Game", "Luau Runtime"]];
+    const placed = new Set();
+    const columns = columnNames.map((names) =>
+      names
+        .filter((name) => groups.has(name))
+        .map((name) => {
+          placed.add(name);
+          return groupHtml(name, groups.get(name));
+        })
+        .join("")
+    );
+    for (const [name, fields] of groups) {
+      if (placed.has(name)) continue;
+      const target = columns[0].length <= columns[1].length ? 0 : 1;
+      columns[target] += groupHtml(name, fields);
+    }
+    $("#config-guided-groups").innerHTML = columns
+      .map((html) => `<div class="cfg-col">${html}</div>`)
       .join("");
   }
 
@@ -2260,6 +2280,8 @@
     const curTheme = (state.data && state.data.settings.theme) || "vice-dusk";
     const autoCheck = state.data ? Boolean(state.data.settings.auto_check_updates) : true;
     const hubUrl = (state.data && state.data.settings.hub_url) || "https://vise.website";
+    const hasStartMenu = Boolean(state.data?.app?.start_menu_shortcut);
+    const hasDesktop = Boolean(state.data?.app?.desktop_shortcut);
     openModal(
       "Preferences",
       `
@@ -2314,6 +2336,20 @@
         </div>
         <button class="btn-outline btn-xs" id="pref-register">${state.data && state.data.app && state.data.app.protocol_registered ? "Re-register" : "Register"}</button>
       </div>
+      <div class="cfg-row">
+        <div>
+          <div class="cfg-title">Start Menu shortcut</div>
+          <div class="cfg-desc">Add VISE Manager to the Start Menu to find it in Windows search. Re-create it if you moved the app.</div>
+        </div>
+        <button type="button" class="btn-outline btn-xs" id="pref-shortcut-start">${hasStartMenu ? "Re-create in Start Menu" : "Add to Start Menu"}</button>
+      </div>
+      <div class="cfg-row">
+        <div>
+          <div class="cfg-title">Desktop shortcut</div>
+          <div class="cfg-desc">Place a VISE Manager shortcut on your desktop. Re-create it if you moved the app.</div>
+        </div>
+        <button type="button" class="btn-outline btn-xs" id="pref-shortcut-desktop">${hasDesktop ? "Re-create on Desktop" : "Add to Desktop"}</button>
+      </div>
       <div class="cfg-row" style="border-bottom:none">
         <div>
           <div class="cfg-title">Settings folder</div>
@@ -2330,6 +2366,19 @@
       const result = await callApi("register_protocol");
       showToast(result.ok ? "Registered vise:// links." : result.error, result.ok ? "success" : "error");
     };
+    const addShortcut = async (btn, place, label, message) => {
+      btn.disabled = true;
+      const res = await callApi("create_shortcut", place);
+      btn.disabled = false;
+      if (!res.ok) return showToast(res.error || "Could not create the shortcut", "error");
+      state.data = res.state;
+      btn.textContent = label;
+      showToast(message, "success");
+    };
+    $("#pref-shortcut-start").onclick = (e) =>
+      addShortcut(e.currentTarget, "start_menu", "Re-create in Start Menu", "Added VISE Manager to the Start Menu.");
+    $("#pref-shortcut-desktop").onclick = (e) =>
+      addShortcut(e.currentTarget, "desktop", "Re-create on Desktop", "Added VISE Manager to the desktop.");
     $("#pref-theme").onchange = async (e) => {
       const res = await callApi("update_preferences", { theme: e.target.value });
       if (res.ok) {
@@ -2357,6 +2406,57 @@
       }
     };
     $("#pref-open-dir").onclick = () => callApi("open_settings_folder");
+  }
+
+  function showAntivirusHelp({ message, items, retry }) {
+    const rows = items
+      .map(
+        (item) => `
+        <div class="cfg-row">
+          <div>
+            <div class="cfg-title">${esc(item.kind)}</div>
+            <div class="cfg-desc av-path">${esc(item.path)}</div>
+          </div>
+          <button type="button" class="btn-outline btn-xs" data-copy-path="${esc(item.path)}">Copy</button>
+        </div>`
+      )
+      .join("");
+    openModal(
+      "Antivirus blocked the update",
+      `<p style="margin-top:0">${esc(message)}</p>
+       <p>The download matches the checksum published with this release, so this is probably a false positive. If you trust VISE, exclude these locations and try again:</p>
+       ${rows}
+       <ol class="av-steps">
+         <li>Select <strong>Open exclusions</strong> below. You can also get there from Windows Security &gt; Virus &amp; threat protection &gt; Manage settings &gt; Add or remove exclusions.</li>
+         <li>Select <strong>Add an exclusion</strong>, choose the type shown above, then paste the path. Do this for each location.</li>
+         <li>Come back here and select <strong>Try again</strong>.</li>
+       </ol>
+       <p class="av-note">Defender stops scanning everything in an excluded folder, including mods you add later. If you use another antivirus, add the exclusions there instead.</p>`,
+      [
+        { label: "Close", cls: "btn-outline", onClick: closeModal },
+        {
+          label: "Open exclusions",
+          cls: "btn-outline",
+          onClick: async () => {
+            const res = await callApi("open_av_exclusions");
+            if (!res.ok) showToast(res.error, "error");
+          },
+        },
+        {
+          label: "Try again",
+          cls: "btn-white",
+          onClick: async () => {
+            closeModal();
+            const res = await callApi(...retry);
+            if (!res.ok && res.error) showToast(res.error, "error");
+          },
+        },
+      ]
+    );
+    $("#modal-body").onclick = (e) => {
+      const btn = e.target.closest("[data-copy-path]");
+      if (btn) copyPath(btn.dataset.copyPath);
+    };
   }
 
   function confirmUninstall(install) {
@@ -3105,6 +3205,8 @@
       renderActivity();
     } else if (event === "toast" && payload) {
       showToast(payload.message, payload.tone || "info");
+    } else if (event === "antivirus_blocked" && payload) {
+      showAntivirusHelp(payload);
     } else if (event === "hub_installed" && payload) {
       const slug = payload.slug || state.hub.installingSlug || "";
       state.hub.installingSlug = "";

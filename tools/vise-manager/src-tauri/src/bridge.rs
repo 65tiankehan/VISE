@@ -3,6 +3,7 @@ use crate::models::{
     ReleaseInfo, RunnerInstall, APP_NAME, APP_VERSION,
 };
 use crate::settings::{self, ManagerSettings};
+use crate::shortcuts::{self, ShortcutPlace};
 use crate::{library, saves, models::{ViseError, ViseResult}};
 use crate::{bundle, hub, ini_edit, log_tail, mods, presets, protocol, runners, self_update, updater};
 use base64::Engine;
@@ -731,6 +732,8 @@ impl ManagerBridge {
                 "version": APP_VERSION,
                 "frozen": true,
                 "protocol_registered": protocol::is_protocol_registered(),
+                "start_menu_shortcut": shortcuts::shortcut_exists(ShortcutPlace::StartMenu),
+                "desktop_shortcut": shortcuts::shortcut_exists(ShortcutPlace::Desktop),
             },
             "game_dir": settings_val["game_dir"],
             "game_dir_valid": settings_val["game_dir"].as_str().and_then(|s| runners::valid_game_dir(Path::new(s))).is_some(),
@@ -809,6 +812,25 @@ impl ManagerBridge {
             Ok(_) => json!({ "ok": true }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         }
+    }
+
+    pub fn open_av_exclusions(&self) -> Value {
+        if !cfg!(windows) {
+            return json!({ "ok": false, "error": "Windows Security is only available on Windows." });
+        }
+        match Command::new("explorer").arg("windowsdefender://exclusions/").spawn() {
+            Ok(_) => json!({ "ok": true }),
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        }
+    }
+
+    fn show_antivirus_help(&self, err: &ViseError, targets: Vec<(&str, PathBuf)>, retry: Value) {
+        let mut items = vec![json!({ "kind": "Folder", "path": self.work_dir() })];
+        items.extend(targets.iter().map(|(kind, path)| json!({ "kind": kind, "path": path })));
+        self.emit(
+            "antivirus_blocked",
+            json!({ "message": err.message, "items": items, "retry": retry }),
+        );
     }
 
     pub fn open_path(&self, target_path: Option<&str>) -> Value {
@@ -1163,7 +1185,15 @@ impl ManagerBridge {
                 Err(e) => {
                     let err = e.to_string();
                     me.log(format!("Update failed: {}", err), "error");
-                    me.emit("toast", json!({ "tone": "error", "message": err }));
+                    if e.is_antivirus() {
+                        me.show_antivirus_help(
+                            &e,
+                            vec![("Folder", install.runner_dir.clone())],
+                            json!(["update_runner", install.id, force]),
+                        );
+                    } else {
+                        me.emit("toast", json!({ "tone": "error", "message": err }));
+                    }
                 }
             }
         });
@@ -1202,6 +1232,8 @@ impl ManagerBridge {
             let work_dir = me.work_dir();
             let mut updated = 0usize;
             let mut failed = 0usize;
+            let mut blocked = None;
+            let mut blocked_dirs = Vec::new();
             for inst in installs {
                 let b = runners::inspect_install(&inst.runner_dir);
                 let installed = b.version.is_some()
@@ -1229,6 +1261,10 @@ impl ManagerBridge {
                     Err(e) => {
                         failed += 1;
                         me.log(format!("{}: {}", inst.label, e), "error");
+                        if e.is_antivirus() {
+                            blocked_dirs.push(("Folder", inst.runner_dir.clone()));
+                            blocked.get_or_insert(e);
+                        }
                     }
                 }
             }
@@ -1244,6 +1280,9 @@ impl ManagerBridge {
                 let msg = format!("All installations are already on VISE {}.", rel.version);
                 me.log(&msg, "info");
                 me.emit("toast", json!({ "tone": "info", "message": msg }));
+            }
+            if let Some(e) = blocked {
+                me.show_antivirus_help(&e, blocked_dirs, json!(["update_all_runners"]));
             }
         });
         json!({ "ok": true, "started": true })
@@ -1320,7 +1359,12 @@ impl ManagerBridge {
                 Err(e) => {
                     let err = e.to_string();
                     me.log(format!("Manager update failed: {}", err), "error");
-                    me.emit("toast", json!({ "tone": "error", "message": err }));
+                    if e.is_antivirus() {
+                        let exe = self_update::installed_exe().map(|p| ("File", p));
+                        me.show_antivirus_help(&e, exe.into_iter().collect(), json!(["apply_manager_update"]));
+                    } else {
+                        me.emit("toast", json!({ "tone": "error", "message": err }));
+                    }
                 }
             }
         });
@@ -1774,6 +1818,16 @@ impl ManagerBridge {
                 self.emit("state", state);
                 json!({ "ok": true })
             }
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        }
+    }
+
+    pub fn create_shortcut(&self, place: &str) -> Value {
+        let Some(place) = ShortcutPlace::parse(place) else {
+            return json!({ "ok": false, "error": "Unknown shortcut location." });
+        };
+        match shortcuts::create_shortcut(place) {
+            Ok(_) => json!({ "ok": true, "state": self.get_state() }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         }
     }
@@ -2451,6 +2505,7 @@ impl ManagerBridge {
             "add_custom_runner_dialog" => self.add_custom_runner_dialog(),
             "remove_custom_runner" => self.remove_custom_runner(str_arg(0)),
             "open_path" => self.open_path(str_arg(0)),
+            "open_av_exclusions" => self.open_av_exclusions(),
             "reveal_file" => self.reveal_file(str_arg(0).unwrap_or("")),
             "set_game_dir" => self.set_game_dir(str_arg(0)),
             "launch_runner" => self.launch_runner(str_arg(0)),
@@ -2514,6 +2569,7 @@ impl ManagerBridge {
             "browse_and_install_mod" => self.browse_and_install_mod(str_arg(0)),
             "take_startup_slug" => self.take_startup_slug(),
             "register_protocol" => self.register_protocol(),
+            "create_shortcut" => self.create_shortcut(str_arg(0).unwrap_or("")),
             "get_hub_mod" => self.get_hub_mod(str_arg(0).unwrap_or("")),
             "check_hub_updates" => self.check_hub_updates(),
             "uninstall_hub_mod" => self.uninstall_hub_mod(str_arg(0).unwrap_or(""), str_arg(1)),
