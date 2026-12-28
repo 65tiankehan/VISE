@@ -14096,12 +14096,57 @@ bool test_phone_reminder_clear_and_focus_recovery()
           state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_STOCK_APP &&
           state.focused_app_id == 0x1000u);
 
-    // 4) Hashed mod token (e.g. rgvi_phone) releasing with no active overlay clears hold.
+    // 3b) Focus recovery stays pending across an immediate launch hold before the
+    //     first unblocked tick, and resumes once the hold clears.
+    game_ui_phone_unregister_object(unreg_cell, nullptr);
+    game_ui_game_thread_tick(runtime);
+    *reinterpret_cast<uint32_t*>(app_list + 0x10u) = 2u;
+    *reinterpret_cast<uint32_t*>(app_array + 0x8u) = 2u;
+    home[8u + 0x40u] = 1u;
+    game_ui_phone_register_object(reg_cell, nullptr);
+    game_ui_phone_array_cleared(app_clear_cell, nullptr);
+    game_ui_phone_text_created(text_cell, nullptr);
     uint32_t opened = 0u;
     CHECK(api->phone_open_app(api->ctx, app_id, nullptr) == VISE_OK);
     CHECK(api->phone_app_poll(api->ctx, app_id, &opened) == VISE_OK && opened == app_id);
     CHECK(runtime.phone_nav_paused.load());
+    for (int i = 0; i < 5; ++i)
+        game_ui_game_thread_tick(runtime);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.focused_slot == -1);
+    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
+    CHECK(!runtime.phone_nav_paused.load());
+    for (int i = 0; i < 35; ++i)
+        game_ui_game_thread_tick(runtime);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.focused_slot == 0);
+
+    // 3c) A transient launch hold mid-countdown re-arms focus recovery once unblocked.
+    game_ui_phone_unregister_object(unreg_cell, nullptr);
+    game_ui_game_thread_tick(runtime);
+    *reinterpret_cast<uint32_t*>(app_list + 0x10u) = 2u;
+    *reinterpret_cast<uint32_t*>(app_array + 0x8u) = 2u;
+    home[8u + 0x40u] = 1u;
+    game_ui_phone_register_object(reg_cell, nullptr);
+    game_ui_phone_array_cleared(app_clear_cell, nullptr);
+    game_ui_phone_text_created(text_cell, nullptr);
+    for (int i = 0; i < 5; ++i)
+        game_ui_game_thread_tick(runtime); // enters focus_wait countdown
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.focused_slot == -1);
+    CHECK(api->phone_open_app(api->ctx, app_id, nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, app_id, &opened) == VISE_OK && opened == app_id);
+    game_ui_game_thread_tick(runtime); // blocked tick cancels active wait and re-arms
+    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
+    for (int i = 0; i < 35; ++i)
+        game_ui_game_thread_tick(runtime);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.focused_slot == 0);
+
+    // 4) Idle release is strictly scoped to the launched app's id; an unrelated
+    //    overlay token cannot clear another app's pending launch hold.
+    CHECK(api->phone_open_app(api->ctx, app_id, nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, app_id, &opened) == VISE_OK && opened == app_id);
+    CHECK(runtime.phone_nav_paused.load());
     CHECK(api->phone_overlay_set(api->ctx, 0x88776655u, 0, nullptr) == VISE_OK);
+    CHECK(runtime.phone_nav_paused.load());
+    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
     CHECK(!runtime.phone_nav_paused.load());
 
     // 5) Dropped launch safety auto-expiry: hold expires after 1.5s if no overlay claims,

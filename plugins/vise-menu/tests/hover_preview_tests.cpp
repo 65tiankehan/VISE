@@ -810,19 +810,61 @@ void test_vehicle_preset_previews() {
         // 5 ticks of 0.100s at 25 deg/s = 12.5 deg of continuous rotation during settle.
         CHECK(std::fabs(mock.heading - 12.5f * std::numbers::pi_v<float> / 180.0f) < 0.001f);
 
-        // Verify failed preset application deletes the preview vehicle cleanly and releases the model.
+        // Verify failed in-place preset switch deletes the preview vehicle cleanly and releases the model.
         mock.fail_apply_preset = true;
         preview.select(inv, {{HoverPreviewKind::Vehicle, emerus_hash, own_preset_b}, 10u, 2});
         tick(0.0);
-        tick(0.121);
-        tick(0.016);
-        tick(0.016); // creation completes -> settling_preset
+        tick(0.121); // in-place debounce elapses -> APPLY_VEHICLE_PRESET_BY_HASH fails
+        CHECK(std::string_view(preview.debug_state().phase) == "finished");
+        CHECK(!mock.entity_exists);
+        CHECK(mock.calls[natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED] == 1);
+    }
+
+    // (a2) Fresh own-kit preset failure during SettlingPreset cleans up entity and releases model.
+    {
+        Mock mock;
+        mock.model_loaded = true;
+        mock.result_ready = true;
+        mock.fail_apply_preset = true;
+        natives::Invoker inv;
+        inv.bind(&mock.host);
+        HoverPreview preview({&Mock::submit, &Mock::poll});
+        const auto tick = [&](double dt) { preview.tick(inv, kPed, dt, false); };
+
+        preview.select(inv, {{HoverPreviewKind::Vehicle, emerus_hash, own_preset_b}, 10u, 2});
+        tick(0.0);
+        tick(0.221); // debounce -> requests model
+        tick(0.016); // submits task
+        tick(0.016); // creation completes -> enters SettlingPreset
+        CHECK(std::string_view(preview.debug_state().phase) == "settling_preset");
+        CHECK(mock.entity_exists && !mock.entity_visible);
         for (int i = 0; i < 4; ++i) {
             tick(0.016);
         }
         CHECK(std::string_view(preview.debug_state().phase) == "finished");
         CHECK(!mock.entity_exists);
         CHECK(mock.calls[natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED] == 1);
+    }
+
+    // (a3) After a model-load timeout enters Finished, moving to a changed selection
+    // (different page/row) with the same target restarts debouncing instead of staying stuck.
+    {
+        Mock mock;
+        mock.model_loaded = false;
+        natives::Invoker inv;
+        inv.bind(&mock.host);
+        HoverPreview preview({&Mock::submit, &Mock::poll});
+        const auto tick = [&](double dt) { preview.tick(inv, kPed, dt, false); };
+
+        preview.select(inv, {{HoverPreviewKind::Vehicle, emerus_hash, 0u}, 10u, 0});
+        tick(0.0);
+        tick(0.221); // LoadingModel
+        tick(8.1);   // timeout -> Finished
+        CHECK(std::string_view(preview.debug_state().phase) == "finished");
+
+        mock.model_loaded = true;
+        preview.select(inv, {{HoverPreviewKind::Vehicle, emerus_hash, 0u}, 11u, 0});
+        CHECK(std::string_view(preview.debug_state().phase) == "debounce");
     }
 
     // (b) Other-kit preset hover: streams base 64-bit model, submits preset_hash_mode=true

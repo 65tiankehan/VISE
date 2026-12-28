@@ -1406,6 +1406,13 @@ std::string zh_menu_fields(std::string_view key) {
     if (auto x=between("Example exceeds ", " KB Luau script limit"); num(x)) {
         return "示例脚本超过 " + std::string(x) + " KB 的 Luau 脚本大小限制";
     }
+    if (key.starts_with("Vehicle spawn timed out (")) {
+        if (const std::size_t sep = key.find("): ", 25u); sep != V::npos && sep > 25u) {
+            const V stage = key.substr(25u, sep - 25u);
+            const V name = key.substr(sep + 3u);
+            return "载具生成超时（" + tr(stage) + "）：" + tr(name);
+        }
+    }
     if (auto x=between("Vehicle spawn timed out (", ")"); !x.empty()) {
         return "载具生成超时（" + tr(x) + "）";
     }

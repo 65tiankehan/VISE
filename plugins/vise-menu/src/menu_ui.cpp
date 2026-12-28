@@ -2745,6 +2745,23 @@ std::optional<MenuRow> MenuUi::find_row_by_id_impl(std::string_view row_id, bool
             return std::move(row);
         }
     }
+    for (const auto& [legacy_id, target_id] : page->legacy_row_aliases) {
+        if (legacy_id == row_id && target_id != row_id && is_valid_row_id(target_id)) {
+            std::optional<MenuPage> target_page = build_page_snapshot(row_id_page(target_id));
+            if (!target_page) {
+                return std::nullopt;
+            }
+            if (page_bindable != nullptr) {
+                *page_bindable = target_page->bindable;
+            }
+            for (auto& target_row : target_page->rows) {
+                if (target_row.id == target_id) {
+                    return std::move(target_row);
+                }
+            }
+            return std::nullopt;
+        }
+    }
     return std::nullopt;
 }
 

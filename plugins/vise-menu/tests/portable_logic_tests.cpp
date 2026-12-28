@@ -6773,6 +6773,28 @@ void test_zh_cn_override_prefix_precedence_and_v101_i18n() {
     check_zh("Example exceeds 256 KB Luau script limit",
              "示例脚本超过 256 KB 的 Luau 脚本大小限制");
     check_zh("Vehicle spawn timed out (timeout)", "载具生成超时（timeout）");
+    check_zh("Vehicle spawn timed out (loading model): Vapid Caracara 4x4",
+             "载具生成超时（正在加载模型）：卡拉卡拉四驱车");
+    check_zh("Vehicle spawn timed out (waiting for vehicle creation): Progen Emerus",
+             "载具生成超时（等待创建载具）：艾梅鲁斯");
+    check_zh("Vehicle spawn timed out (waiting for script context): Pegassi Tempesta",
+             "载具生成超时（等待脚本上下文）：风暴");
+    check_zh("Vehicle spawn cancelled: wrong vehicle model", "载具生成已取消：载具模型不匹配");
+    check_zh("When: Always", "生效条件：始终生效");
+    check_zh("When: On foot only", "生效条件：仅步行");
+    check_zh("When: In a vehicle only", "生效条件：仅在载具中");
+    {
+        const auto repo_locales = std::filesystem::path(__FILE__).parent_path().parent_path() / "locales";
+        if (std::filesystem::exists(repo_locales / "zh-CN.json")) {
+            MenuI18n repo_i18n(repo_locales);
+            CHECK(repo_i18n.set_language("zh-CN"));
+            CHECK(repo_i18n.translate("When: Always") == "生效条件：始终生效");
+            CHECK(repo_i18n.translate("wardrobe.label.Ferruccio Tucci Blouse (Black, White & Gold)") ==
+                  "费鲁乔·图齐衬衫（黑色、白色&金色）");
+            CHECK(repo_i18n.translate("wardrobe.label.Classic Tennis Shoes (Black Gator & White)") ==
+                  "经典网球鞋（黑色鳄鱼纹&白色）");
+        }
+    }
     check_zh("Applied toggles for loadout 'Cruise' (offline)", "已应用配置开关“Cruise”（离线模式）");
     check_zh("FAVORITES (4)", "收藏 (4)");
     check_zh("ALL STORY MISSIONS (35)", "全部主线任务 (35)");

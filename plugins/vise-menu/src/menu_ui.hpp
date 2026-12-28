@@ -262,6 +262,9 @@ struct MenuPage {
     std::string id;
     std::string subtitle;
     std::vector<MenuRow> rows;
+    // Compatibility aliases from removed legacy row_ids on this page to their new
+    // canonical row_ids (e.g. same-category vehicle variants moved into model submenus).
+    std::vector<std::pair<std::string, std::string>> legacy_row_aliases;
     bool searchable = false;
     // False on pages addressed by a position in a list that changes (the page
     // for spawned object #N, nearby NPC #N): a key bound there would later act

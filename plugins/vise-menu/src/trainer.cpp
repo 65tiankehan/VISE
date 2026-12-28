@@ -6897,7 +6897,8 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
 
         const bool preset_create = pending_spawn_.factory_preset != 0u &&
                                    !pending_spawn_.garage.has_value() &&
-                                   factory::is_other_kit_preset(pending_spawn_.factory_preset);
+                                   factory::is_other_kit_preset_for_model(
+                                       pending_spawn_.model_name, pending_spawn_.factory_preset);
         const uint64_t create_key = preset_create
             ? static_cast<uint64_t>(pending_spawn_.factory_preset)
             : pending_spawn_.model_hash;
@@ -6940,7 +6941,8 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
 
     const bool preset_created = pending_spawn_.factory_preset != 0u &&
                                 !pending_spawn_.garage.has_value() &&
-                                factory::is_other_kit_preset(pending_spawn_.factory_preset);
+                                factory::is_other_kit_preset_for_model(
+                                    pending_spawn_.model_name, pending_spawn_.factory_preset);
     if (pending_spawn_.phase == SpawnPhase::WaitingTaskResult) {
         auto found = pending_spawn_.result_vehicle;
         if (!found.valid()) {
@@ -6975,6 +6977,14 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
             }
             if (inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, found) != pending_spawn_.garage->saved.model_hash) {
                 abort_spawn("Garage copy cancelled: wrong vehicle model");
+                return;
+            }
+        } else if (preset_created) {
+            const uint64_t actual_model = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, found);
+            if (actual_model != 0u && actual_model != pending_spawn_.model_hash) {
+                inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, found, true, true);
+                inv_.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, found);
+                abort_spawn("Vehicle spawn cancelled: wrong vehicle model");
                 return;
             }
         }
@@ -9808,6 +9818,11 @@ std::vector<bool> Trainer::row_bindings_availability(const std::vector<RowKeyBin
                             present.insert(row.id);
                         }
                     }
+                    for (const auto& [legacy_id, target_id] : page.legacy_row_aliases) {
+                        if (!legacy_id.empty() && is_valid_row_id(target_id)) {
+                            present.insert(legacy_id);
+                        }
+                    }
                 }
             } catch (...) {
                 present.clear();
@@ -11393,7 +11408,22 @@ MenuSettings Trainer::load_settings() {
         if (criminal_.lock) {
             criminal_.refresh_timer = 1.0;
         }
-        row_bindings_ = sanitize_row_key_bindings(profile.row_bindings);
+        RowKeyBindingSet migrated_bindings = profile.row_bindings;
+        for (auto& b : migrated_bindings.items) {
+            const std::string_view page_id = row_id_page(b.row_id);
+            if (!page_id.starts_with("veh_cat_")) {
+                continue;
+            }
+            for (const auto& variant : kVehicleVariants) {
+                if (page_id == variant.category && !is_cross_category_vehicle_variant(variant) &&
+                    b.row_id == make_row_id(variant.category, variant.display)) {
+                    b.row_id = make_row_id("veh_versions_" + std::string(variant.model),
+                                           format_hash32(variant.preset_hash));
+                    break;
+                }
+            }
+        }
+        row_bindings_ = sanitize_row_key_bindings(std::move(migrated_bindings));
         settings_store_.set_path(loader.path());
         auto_save_enabled_ = true;
     }
@@ -16189,10 +16219,17 @@ MenuPage Trainer::build_vehicle_category_page(const std::string& category_id) {
         }
     }
     for (const auto& variant : kVehicleVariants) {
-        if (category_id == variant.category && is_cross_category_vehicle_variant(variant)) {
-            const std::string vkey = std::string(variant.model) + ":" + format_hash32(variant.preset_hash);
-            p.rows.push_back(make_vehicle_spawn_row(variant.model, variant.display,
-                fav_snapshot.is_favorite(vkey), variant.preset_hash));
+        if (category_id == variant.category) {
+            if (is_cross_category_vehicle_variant(variant)) {
+                const std::string vkey = std::string(variant.model) + ":" + format_hash32(variant.preset_hash);
+                p.rows.push_back(make_vehicle_spawn_row(variant.model, variant.display,
+                    fav_snapshot.is_favorite(vkey), variant.preset_hash));
+            } else {
+                p.legacy_row_aliases.emplace_back(
+                    make_row_id(category_id, variant.display),
+                    make_row_id("veh_versions_" + std::string(variant.model),
+                                format_hash32(variant.preset_hash)));
+            }
         }
     }
     return p;

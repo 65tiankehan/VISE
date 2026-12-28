@@ -2628,7 +2628,7 @@
   "cnw.Yellow, Mint & Blue": "黄色、薄荷色&蓝色",
   "cnw.Santo Capra Slides": "圣托卡普拉一字拖",
   "cnw.Ripstop Cargo Shorts": "抗撕裂工装短裤",
-  "cnw.Black, White & Gold": "黑色、白色&灰色",
+  "cnw.Black, White & Gold": "黑色、白色&金色",
   "cnw.One Shoulder Bra Top": "单肩文胸上衣",
   "cnw.Scorpio Nipper .38 T-Shirt": "天蝎座尼珀.38 T恤",
   "cnw.Deep Halterneck Top": "深V挂脖上衣",
@@ -4940,7 +4940,7 @@
   "cnw.Eris Basics Unitard": "阋神星基础全身紧身衣",
   "cnw.Light Blue, Navy & White": "浅蓝色、海军蓝&白色",
   "cnw.White, Red & Lilac": "白色、红色&丁香紫",
-  "cnw.Black Gator & White": "白色鳄鱼纹&白色",
+  "cnw.Black Gator & White": "黑色鳄鱼纹&白色",
   "cnw.Cropped Thick Fur Jacket": "短版厚毛夹克",
   "cnw.Second-Hand Classic Sneakers": "二手经典运动鞋",
   "cnw.Retro Canvas Low Tops": "怀旧帆布低帮鞋",
@@ -6604,5 +6604,9 @@
   "cnw.Pastel Pink": "浅粉色",
   "cnw.Snow Leopard": "雪豹",
   "cnw.Tiger Print": "虎纹",
-  "cnw.J": "字母 J"
+  "cnw.J": "字母 J",
+  "When: Always": "生效条件：始终生效",
+  "When: On foot only": "生效条件：仅步行",
+  "When: In a vehicle only": "生效条件：仅在载具中",
+  "Vehicle spawn cancelled: wrong vehicle model": "载具生成已取消：载具模型不匹配"
 }

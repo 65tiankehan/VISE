@@ -17962,6 +17962,10 @@ void test_vehicle_standout_and_live_presets_454() {
 
         // Legacy/model Submenu row_id forwards key capture & run_row_by_id to veh_versions_<model>/stock.
         CHECK(ui.run_row_by_id("veh_cat_super/progen_emerus").status == RowRunOutcome::Status::Ran);
+        // Legacy removed same-category variant row_id resolves to veh_versions_<model>/<0xhex>.
+        const RowRunOutcome legacy_variant_run = ui.run_row_by_id("veh_cat_super/pegassi_tempesta_wrapped_1");
+        CHECK(legacy_variant_run.status == RowRunOutcome::Status::Ran &&
+              legacy_variant_run.label == "Pegassi Tempesta (Wrapped 1)");
         CHECK(ui.begin_key_capture());
         CHECK(ui.is_key_capture_active());
         ui.cancel_text_input();
@@ -18026,14 +18030,37 @@ void test_vehicle_standout_and_live_presets_454() {
             CHECK(draw_calls_3d_on == 0);
             ImGui::EndFrame();
 
+            badge_cjk = 0;
             s.live_hover_previews = false;
             ui.set_settings(s);
             ImGui::NewFrame();
             dl = ImGui::GetBackgroundDrawList();
             int draw_calls_3d_off = 0;
+            float pic_x = 0.0f, pic_iy = 0.0f, pic_w = 0.0f, pic_h = 0.0f;
             ui.render(dl, 1920.0f, 1080.0f, font, font, font, hud, 0.016f,
-                      [&](const art::Picture&, float, float, float, float) { ++draw_calls_3d_off; return true; });
-            CHECK(draw_calls_3d_off == 1 && badge_cjk > 0);
+                      [&](const art::Picture&, float px, float iy, float pw, float ph) {
+                          ++draw_calls_3d_off;
+                          pic_x = px;
+                          pic_iy = iy;
+                          pic_w = pw;
+                          pic_h = ph;
+                          return true;
+                      });
+            int badge_fallback_verts = 0;
+            const ImTextureID fb_tex = static_cast<ImTextureID>(fb.texture_id);
+            for (int ci = 0; ci < dl->CmdBuffer.Size; ++ci) {
+                const ImDrawCmd& cmd = dl->CmdBuffer[ci];
+                if (cmd.GetTexID() != fb_tex) continue;
+                for (unsigned int ei = 0u; ei < cmd.ElemCount; ++ei) {
+                    const ImDrawIdx idx = dl->IdxBuffer[static_cast<int>(cmd.IdxOffset + ei)];
+                    const ImDrawVert& v = dl->VtxBuffer[static_cast<int>(cmd.VtxOffset) + static_cast<int>(idx)];
+                    if (v.pos.x >= pic_x + pic_w * 0.5f && v.pos.x <= pic_x + pic_w &&
+                        v.pos.y < pic_iy) {
+                        ++badge_fallback_verts;
+                    }
+                }
+            }
+            CHECK(draw_calls_3d_off == 1 && pic_w > 0.0f && pic_h > 0.0f && badge_fallback_verts > 0);
             ImGui::EndFrame();
             ImGui::DestroyContext(ctx);
             s.language = prev_lang;
@@ -18081,6 +18108,10 @@ void test_vehicle_standout_and_live_presets_454() {
 
         host.applied_presets.clear();
         CHECK(factory::is_other_kit_preset(0x2F56BEA2u));
+        CHECK(factory::is_other_kit_preset_for_model("bison1800", 0x2F56BEA2u));
+        CHECK(!factory::is_other_kit_preset_for_model("emerus", 0x2F56BEA2u));
+        const uint64_t saved_veh_model = host.veh_model;
+        host.veh_model = natives::model_hash64("bison1800");
         TrainerTestAccess::seed_spawn_result_with_preset(
             trainer, host.ped, host.veh, "bison1800", "Alpha Bison", 0x2F56BEA2u);
         trainer.on_script_tick(0.016);
@@ -18089,6 +18120,18 @@ void test_vehicle_standout_and_live_presets_454() {
         CHECK(!trainer.recent_vehicle_spawns().empty() &&
               trainer.recent_vehicle_spawns()[0].model == "bison1800" &&
               trainer.recent_vehicle_spawns()[0].factory_preset == 0x2F56BEA2u);
+
+        // If a preset-created entity returns a mismatched model, Trainer must abort
+        // without accepting it into recent spawns.
+        const std::size_t recent_before = trainer.recent_vehicle_spawns().size();
+        host.veh_model = natives::model_hash64("emerus");
+        TrainerTestAccess::seed_spawn_result_with_preset(
+            trainer, host.ped, host.veh, "bison1800", "Alpha Bison", 0x2F56BEA2u);
+        trainer.on_script_tick(0.016);
+        trainer.on_script_tick(0.15);
+        CHECK(trainer.recent_vehicle_spawns().size() == recent_before);
+        CHECK(trainer.recent_vehicle_spawns()[0].model == "bison1800");
+        host.veh_model = saved_veh_model;
 
         std::filesystem::remove(tmp_favs, ec);
     }

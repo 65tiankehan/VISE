@@ -412,6 +412,7 @@ void HoverPreview::select(const natives::Invoker& inv, HoverPreviewSelection sel
         return;
     }
     if (!activated_ &&
+        phase_ != Phase::Finished &&
         (selection.target.kind == HoverPreviewKind::Vehicle ||
          selection.target.kind == HoverPreviewKind::Weapon) &&
         selection.target == selection_.target) {

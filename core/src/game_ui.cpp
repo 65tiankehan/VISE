@@ -10139,10 +10139,8 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
             nav.column_target = -1;
             runtime.phone_column_turn.store(0u, std::memory_order_release);
             runtime.phone_column_landed.store(0u, std::memory_order_release);
-            if (home != 0u &&
-                runtime.phone_nav_arm_focus.exchange(false, std::memory_order_acq_rel) &&
-                slot < 0) {
-                nav.focus_wait = phone_turn_focus_wait_ticks;
+            if (home == 0u || slot >= 0) {
+                runtime.phone_nav_arm_focus.store(false, std::memory_order_release);
             }
             // A hold left from another home goes. One a launch made on this home stays:
             // a script can open an app before this first tick meets the home.
@@ -10169,13 +10167,16 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
             }
         }
     }
-    const bool blocked = home == 0u || overlay || nav_paused ||
-                         !runtime.phone_ready.load(std::memory_order_acquire) ||
-                         runtime.phone_disabled.load(std::memory_order_acquire) ||
+    const bool phone_inactive = home == 0u ||
+                                !runtime.phone_ready.load(std::memory_order_acquire) ||
+                                runtime.phone_disabled.load(std::memory_order_acquire);
+    const bool blocked = phone_inactive || overlay || nav_paused ||
                          runtime.phone_fill_active.load(std::memory_order_acquire);
 
-    if (runtime.phone_nav_arm_focus.exchange(false, std::memory_order_acq_rel) &&
-        home != 0u && slot < 0 && !blocked) {
+    if (phone_inactive || slot >= 0) {
+        runtime.phone_nav_arm_focus.store(false, std::memory_order_release);
+    } else if (!blocked &&
+               runtime.phone_nav_arm_focus.exchange(false, std::memory_order_acq_rel)) {
         nav.last_slot = -1;
         nav.focus_wait = phone_turn_focus_wait_ticks;
     }
@@ -10184,9 +10185,14 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
     // tile its reset put it on all the same (the first, or the column's), and
     // the keys have to go on working from there.
     if (nav.focus_wait > 0u) {
-        if (slot >= 0 || blocked)
+        if (slot >= 0 || phone_inactive) {
             nav.focus_wait = 0u;
-        else if (--nav.focus_wait == 0u) {
+        } else if (blocked) {
+            // A transient block (launch hold, overlay, or fill) pauses the countdown;
+            // re-arm focus recovery so it resumes once navigation unblocks.
+            nav.focus_wait = 0u;
+            runtime.phone_nav_arm_focus.store(true, std::memory_order_release);
+        } else if (--nav.focus_wait == 0u) {
             struct LandedTile {
                 GameUiRuntime& runtime;
                 uint64_t home;
@@ -14747,25 +14753,16 @@ vise_status_t VISE_CALL api_phone_overlay_set(
     auto& lc = runtime->phone_lifecycle;
     if (!lc.overlay_active) {
         guard.unlock();
-        // Nothing is claimed. Clear a pending launch hold unless the caller
-        // explicitly passed a different active custom app's id, so another
-        // app's idle release cannot cancel this app's hold while token == 0,
-        // the launched app's id, or a hashed mod token (e.g. rgvi_phone)
-        // always releases the hold cleanly.
-        std::lock_guard<std::mutex> phone_guard(runtime->phone_mutex);
-        std::lock_guard<std::mutex> hold(runtime->phone_nav_hold_mutex);
-        const uint32_t paused_app = runtime->phone_nav_paused_app.load(std::memory_order_acquire);
-        bool other_app = false;
-        if (token != 0u && token != paused_app) {
-            for (const auto& app : runtime->phone_apps) {
-                if (app.active && app.id == token) {
-                    other_app = true;
-                    break;
-                }
-            }
+        // Nothing is claimed. An app that showed no screen of its own says it is
+        // done with a release under its own id, and the page turns its launch held
+        // (phone_nav_tick) go on at once. Another token's release leaves the hold.
+        // This can be the UI thread: the check and the clear are one step under
+        // phone_nav_hold_mutex, so a launch the script makes meanwhile keeps its hold.
+        if (token != 0u) {
+            std::lock_guard<std::mutex> hold(runtime->phone_nav_hold_mutex);
+            if (token == runtime->phone_nav_paused_app.load(std::memory_order_acquire))
+                runtime->phone_nav_paused.store(false, std::memory_order_release);
         }
-        if (!other_app)
-            runtime->phone_nav_paused.store(false, std::memory_order_release);
         return VISE_OK;
     }
     if (token != 0u && lc.overlay_token != token)

@@ -4278,4 +4278,8 @@ inline bool is_other_kit_preset(std::uint32_t key) {
     }
     return false;
 }
+inline bool is_other_kit_preset_for_model(std::string_view model, std::uint32_t key) {
+    const auto* v = find_version(model, key);
+    return v != nullptr && v->is_other_kit();
+}
 } // namespace vise_menu::factory
