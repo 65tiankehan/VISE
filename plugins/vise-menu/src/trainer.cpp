@@ -15236,8 +15236,9 @@ MenuRow Trainer::make_vehicle_spawn_row(const std::string& model, const std::str
         },
         model);
     r.starred = is_fav;
-    r.hover_preview = {HoverPreviewKind::Vehicle, natives::model_hash64(model), factory_preset};
-    r.picture = art::vehicle(natives::model_hash64(model), factory_preset != 0u);
+    const uint64_t mhash = natives::model_hash64(model);
+    r.hover_preview = {HoverPreviewKind::Vehicle, mhash, factory_preset};
+    r.picture = art::vehicle_preset(mhash, factory_preset);
     r.on_secondary = [this, spawn_code, display]() {
         bool now_fav = false;
         {

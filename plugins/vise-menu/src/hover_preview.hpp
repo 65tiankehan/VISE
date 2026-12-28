@@ -14,7 +14,9 @@ inline constexpr double kOutfitCollectionReleaseDelay = 2.0;
 inline constexpr double kWardrobeRestoreReapplyDelay = 0.35;
 inline constexpr std::size_t kMaxDeferredOutfitCollections = 8u;
 inline constexpr int kVehiclePresetSettleTicks = 4;
-inline constexpr double kSameVehicleVariantDebounce = 0.120;
+inline constexpr double kSameVehicleVariantDebounce = 0.080;
+inline constexpr double kInPlacePresetDebounce = 0.050;
+inline constexpr double kInPlacePresetReapplyDelay = 0.30;
 
 struct VehiclePreviewCreatePlan {
     uint64_t create_key = 0u;
@@ -160,7 +162,13 @@ private:
     int preset_settle_ticks_ = 0;
     scarlett::AsyncEntityTask task_{};
     HoverPreviewTarget task_target_{};
+    bool task_preset_hash_mode_ = false;
     vise::NativeHandle entity_{};
+    uint32_t entity_applied_preset_ = 0u;
+    bool entity_is_other_kit_ = false;
+    uint32_t pending_inplace_preset_ = 0u;
+    double inplace_debounce_ = 0.0;
+    double inplace_reapply_timer_ = 0.0;
     vise::NativeHandle owner_{};
     float heading_ = 0.0f;
     uint32_t appearance_ = kNoCollection;

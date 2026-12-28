@@ -891,48 +891,46 @@ void test_vehicle_preset_previews() {
         CHECK(preserved_heading > heading_on_category_row);
 
         // (c) Scroll down to Preset A on the same model:
-        // - Cleanly deletes previous preview entity so leftover mods never leak;
-        // - Keeps base model pinned (0 SET_MODEL_AS_NO_LONGER_NEEDED, no second REQUEST_MODEL);
-        // - Uses shorter 0.120s debounce;
-        // - Preserves turntable heading_ across the respawn!
+        // - Reuses the live preview vehicle IN-PLACE (0 DELETE_VEHICLE, 0 new submissions, 0 flicker);
+        // - Keeps base model pinned and turntable rotating smoothly;
+        // - Applies Preset A after kInPlacePresetDebounce (0.050s).
         preview.select(inv, {{HoverPreviewKind::Vehicle, emerus_hash, own_preset_a}, 2u, 1});
-        CHECK(!mock.entity_exists && mock.calls[natives::hash::DELETE_VEHICLE] == 1);
+        CHECK(mock.entity_exists && mock.calls[natives::hash::DELETE_VEHICLE] == 0);
         CHECK(mock.calls[natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED] == 0);
-        tick(0.0);
-        tick(0.119);
-        CHECK(mock.submissions == 1); // still debouncing before 0.120s
-        tick(0.002); // 0.121s >= kSameVehicleVariantDebounce -> LoadingModel without re-requesting model
-        CHECK(mock.calls[natives::hash::REQUEST_MODEL] == 1);
-        CHECK(mock.calls[natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED] == 0);
-        tick(0.016); // submits new clean vehicle at preserved turntable heading
-        CHECK(mock.submissions == 2);
-        CHECK(std::fabs(mock.submitted_heading - preserved_heading) < 0.0001f);
-        for (int i = 0; i < 5; ++i) {
-            tick(0.016);
-        }
         CHECK(std::string_view(preview.debug_state().phase) == "visible");
+        tick(0.030);
+        CHECK(mock.applied_presets.empty()); // still within 0.050s in-place debounce
+        tick(0.025); // 0.055s >= kInPlacePresetDebounce -> applied in-place
+        CHECK(mock.submissions == 1 && mock.calls[natives::hash::DELETE_VEHICLE] == 0);
         CHECK(mock.applied_presets.size() == 1u && mock.applied_presets[0] == own_preset_a);
         CHECK(mock.heading > preserved_heading);
 
-        // Scroll to Preset B on the same model -> clean respawn again, model still pinned once.
-        const float heading_after_a = mock.heading;
+        // Scroll to Preset B on the same model -> still IN-PLACE (resets via default_preset if needed,
+        // then applies Preset B), zero DELETE_VEHICLE and zero CREATE_VEHICLE_ASYNC!
         preview.select(inv, {{HoverPreviewKind::Vehicle, emerus_hash, own_preset_b}, 2u, 2});
-        CHECK(mock.calls[natives::hash::DELETE_VEHICLE] == 2);
+        CHECK(mock.entity_exists && mock.calls[natives::hash::DELETE_VEHICLE] == 0);
+        tick(0.055);
+        CHECK(mock.submissions == 1 && mock.calls[natives::hash::DELETE_VEHICLE] == 0);
+        CHECK(!mock.applied_presets.empty() && mock.applied_presets.back() == own_preset_b);
+        CHECK(mock.calls[natives::hash::REQUEST_MODEL] == 1);
+
+        // Switching back to Stock (variant == 0u) from a modified preset cleanly respawns Stock
+        // with warm-pinned model, short 0.080s debounce, and preserved turntable heading.
+        const float heading_before_stock = mock.heading;
+        preview.select(inv, {{HoverPreviewKind::Vehicle, emerus_hash, 0u}, 2u, 0});
+        CHECK(!mock.entity_exists && mock.calls[natives::hash::DELETE_VEHICLE] == 1);
         CHECK(mock.calls[natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED] == 0);
         tick(0.0);
-        tick(0.121);
+        tick(0.085);
         tick(0.016);
-        CHECK(mock.submissions == 3 && mock.calls[natives::hash::REQUEST_MODEL] == 1);
-        CHECK(std::fabs(mock.submitted_heading - heading_after_a) < 0.0001f);
-        for (int i = 0; i < 5; ++i) {
-            tick(0.016);
-        }
+        CHECK(mock.submissions == 2 && mock.calls[natives::hash::REQUEST_MODEL] == 1);
+        CHECK(std::fabs(mock.submitted_heading - heading_before_stock) < 0.0001f);
+        tick(0.016);
         CHECK(std::string_view(preview.debug_state().phase) == "visible");
-        CHECK(mock.applied_presets.size() == 2u && mock.applied_presets[1] == own_preset_b);
 
         // Leaving Vehicle finally releases the pinned model once.
         preview.select(inv, {});
-        CHECK(mock.calls[natives::hash::DELETE_VEHICLE] == 3);
+        CHECK(mock.calls[natives::hash::DELETE_VEHICLE] == 2);
         CHECK(mock.calls[natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED] == 1);
     }
 }

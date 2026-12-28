@@ -4140,7 +4140,14 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         // The filtered selection is authoritative. Never display the previous
         // row's image while the current picture is still loading.
         const MenuRow* selected = selected_row();
-        if (settings_.picture_previews && !text_input_active_ && selected && (selected->picture.key || selected->picture.style == art::Style::Paint)) {
+        const bool suppress_stock_fallback_on_3d_preset =
+            settings_.live_hover_previews && selected &&
+            selected->hover_preview.kind == HoverPreviewKind::Vehicle &&
+            selected->hover_preview.variant != 0u &&
+            selected->picture.badge != nullptr;
+        if (settings_.picture_previews && !text_input_active_ && selected &&
+            !suppress_stock_fallback_on_3d_preset &&
+            (selected->picture.key || selected->picture.style == art::Style::Paint)) {
             const auto& pic = selected->picture;
             const float gap = snap_px(12.0f * ui_scale);
             const float left_space = menu_x - 2.0f * gap;

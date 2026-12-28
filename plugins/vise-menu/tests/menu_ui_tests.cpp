@@ -7149,11 +7149,13 @@ void test_wave4_freecam_favorites_reset_and_timescale() {
         CHECK(service_page.rows.size() == 11u);
         CHECK(find_row(service_page, "Stanier G2 Taxi 3") != nullptr);
         const auto* variant_preview = find_row(service_page, "Stanier G2 Taxi 3");
-        CHECK(variant_preview && variant_preview->picture.key && variant_preview->picture.badge);
+        CHECK(variant_preview && variant_preview->picture.key == 0xD8C0E56EC5D2FD4CULL &&
+              variant_preview->picture.badge == nullptr);
         CHECK(variant_preview && variant_preview->description.find("stanierg2:0x6A501E37") != std::string::npos);
         const MenuPage military_page = trainer.build_page("veh_cat_military");
         CHECK(military_page.rows.size() == 10u);
-        CHECK(find_row(military_page, "Military Patriot 4") != nullptr);
+        const auto* mil_patriot = find_row(military_page, "Military Patriot 4");
+        CHECK(mil_patriot != nullptr && mil_patriot->picture.key && mil_patriot->picture.badge != nullptr);
         const MenuPage search_page = trainer.build_page("veh_search");
         CHECK(search_page.searchable);
         CHECK(find_row(search_page, "Filter Vehicles (/ or Ctrl+F)") != nullptr);
@@ -17974,12 +17976,21 @@ void test_vehicle_standout_and_live_presets_454() {
         CHECK(ui.selected_row() != nullptr && ui.selected_row()->hover_preview.variant != 0u &&
               ui.selected_row()->picture.badge != nullptr);
 
-        // Headless zh-CN picture preview badge render ("BASE MODEL" -> "基础车型预览") via FallbackGlyphProvider.
+        // Headless zh-CN picture preview badge render:
+        // - When 3D live_hover_previews is ON, generic "BASE MODEL" fallback 2D photo is suppressed on preset rows.
+        // - When 3D live_hover_previews is OFF, "BASE MODEL" -> "基础车型预览" renders via FallbackGlyphProvider.
+        // - Dedicated role photos (e.g. Police Lowline) use exact TTPF texture with badge == nullptr.
         {
+            const auto lowline_page = trainer.build_page("veh_versions_lowline");
+            const auto* pol_lowline = find_row(lowline_page, "Police Lowline 1");
+            CHECK(pol_lowline != nullptr && pol_lowline->picture.key == 0x78C31B5EE1F4DBC4ULL &&
+                  pol_lowline->picture.badge == nullptr);
+
             const std::string prev_lang = global_menu_i18n().language();
             MenuSettings s = ui.settings();
             s.language = "zh-CN";
             s.picture_previews = true;
+            s.live_hover_previews = true;
             ui.set_settings(s);
             ImGuiContext* ctx = ImGui::CreateContext();
             ImGui::SetCurrentContext(ctx);
@@ -18009,12 +18020,24 @@ void test_vehicle_standout_and_live_presets_454() {
             ImDrawList* dl = ImGui::GetBackgroundDrawList();
             ImFont* font = io.Fonts->Fonts[0];
             HudState hud{};
+            int draw_calls_3d_on = 0;
             ui.render(dl, 1920.0f, 1080.0f, font, font, font, hud, 0.016f,
-                      [](const art::Picture&, float, float, float, float) { return true; });
-            CHECK(badge_cjk > 0);
+                      [&](const art::Picture&, float, float, float, float) { ++draw_calls_3d_on; return true; });
+            CHECK(draw_calls_3d_on == 0);
+            ImGui::EndFrame();
+
+            s.live_hover_previews = false;
+            ui.set_settings(s);
+            ImGui::NewFrame();
+            dl = ImGui::GetBackgroundDrawList();
+            int draw_calls_3d_off = 0;
+            ui.render(dl, 1920.0f, 1080.0f, font, font, font, hud, 0.016f,
+                      [&](const art::Picture&, float, float, float, float) { ++draw_calls_3d_off; return true; });
+            CHECK(draw_calls_3d_off == 1 && badge_cjk > 0);
             ImGui::EndFrame();
             ImGui::DestroyContext(ctx);
             s.language = prev_lang;
+            s.live_hover_previews = true;
             ui.set_settings(s);
             (void)global_menu_i18n().set_language(prev_lang);
         }

@@ -183,6 +183,11 @@ void HoverPreview::delete_entity(const natives::Invoker& inv, HoverPreviewKind k
 void HoverPreview::clear_entity(const natives::Invoker& inv, bool keep_model) {
     delete_entity(inv, selection_.target.kind, entity_);
     entity_ = {};
+    entity_applied_preset_ = 0u;
+    entity_is_other_kit_ = false;
+    pending_inplace_preset_ = 0u;
+    inplace_debounce_ = 0.0;
+    inplace_reapply_timer_ = 0.0;
     if (!keep_model) {
         release_model(inv);
     }
@@ -419,6 +424,28 @@ void HoverPreview::select(const natives::Invoker& inv, HoverPreviewSelection sel
         selection.target.kind == HoverPreviewKind::Vehicle &&
         selection.target.hash != 0u &&
         selection.target.hash == selection_.target.hash;
+    if (same_vehicle_model) {
+        const uint32_t next_preset = selection.target.vehicle_preset();
+        const bool next_other_kit = next_preset != 0u && factory::is_other_kit_preset(next_preset);
+        // Fast path 1: reuse the live own-kit preview vehicle in-place (zero delete/respawn).
+        if (entity_.valid() && !entity_is_other_kit_ &&
+            (phase_ == Phase::Visible || phase_ == Phase::SettlingPreset) &&
+            next_preset != 0u && !next_other_kit) {
+            selection_ = selection;
+            if (phase_ == Phase::Visible) {
+                pending_inplace_preset_ = next_preset;
+                inplace_debounce_ = 0.0;
+                inplace_reapply_timer_ = 0.0;
+            }
+            return;
+        }
+        // Fast path 2: coalesce own-kit/stock selection changes while a base vehicle task is already in flight.
+        if (phase_ == Phase::Creating && task_.active && !task_preset_hash_mode_ && !next_other_kit) {
+            selection_ = selection;
+            task_target_ = selection.target;
+            return;
+        }
+    }
     const bool keep_model =
         selection.target.kind == HoverPreviewKind::Vehicle &&
         selection.target.hash != 0u &&
@@ -549,6 +576,11 @@ void HoverPreview::poll_entity(const natives::Invoker& inv) {
         release_model(inv);
     }
     entity_ = entity;
+    entity_applied_preset_ = 0u;
+    entity_is_other_kit_ = false;
+    pending_inplace_preset_ = 0u;
+    inplace_debounce_ = 0.0;
+    inplace_reapply_timer_ = 0.0;
     inv.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, entity_, true, true);
     inv.call<void>(natives::hash::FREEZE_ENTITY_POSITION, entity_, true);
     inv.call<void>(natives::hash::SET_ENTITY_COLLISION, entity_, false, false, false);
@@ -562,6 +594,10 @@ void HoverPreview::poll_entity(const natives::Invoker& inv) {
             preset_settle_ticks_ = kVehiclePresetSettleTicks;
             phase_ = Phase::SettlingPreset;
             return;
+        }
+        if (plan.preset_hash_mode) {
+            entity_applied_preset_ = task_target_.vehicle_preset();
+            entity_is_other_kit_ = true;
         }
         inv.call<void>(natives::hash::SET_ENTITY_ALPHA, entity_, int32_t{200}, false);
     }
@@ -636,6 +672,9 @@ void HoverPreview::tick(const natives::Invoker& inv, vise::NativeHandle ped, dou
             phase_ = Phase::Finished;
             return;
         }
+        entity_applied_preset_ = preset;
+        entity_is_other_kit_ = false;
+        inplace_reapply_timer_ = kInPlacePresetReapplyDelay;
         inv.call<void>(natives::hash::SET_ENTITY_HEADING, entity_, heading_);
         inv.call<void>(natives::hash::SET_ENTITY_ALPHA, entity_, int32_t{200}, false);
         inv.call<void>(natives::hash::SET_ENTITY_VISIBLE, entity_, true);
@@ -649,8 +688,72 @@ void HoverPreview::tick(const natives::Invoker& inv, vise::NativeHandle ped, dou
                 heading_ = std::remainder(heading_ + kTurnRate * static_cast<float>(dt),
                                           2.0f * std::numbers::pi_v<float>);
                 inv.call<void>(natives::hash::SET_ENTITY_HEADING, entity_, heading_);
+                const double step = (std::isfinite(dt) && dt > 0.0) ? dt : 0.0;
+                if (pending_inplace_preset_ != 0u) {
+                    inplace_debounce_ += step;
+                    if (inplace_debounce_ >= kInPlacePresetDebounce) {
+                        const uint32_t next_preset = pending_inplace_preset_;
+                        pending_inplace_preset_ = 0u;
+                        inplace_debounce_ = 0.0;
+                        uint32_t default_preset = 0u;
+                        if (const auto* cat = find_catalog_vehicle_by_hash(target.hash)) {
+                            if (const auto* fm = factory::find_model(cat->model)) {
+                                default_preset = fm->default_preset;
+                            }
+                        }
+                        if (entity_applied_preset_ != 0u && default_preset != 0u &&
+                            default_preset != next_preset) {
+                            vise::NativeCall reset_call{};
+                            reset_call.push_handle(entity_);
+                            reset_call.push_u32(default_preset);
+                            (void)inv.call_raw(natives::hash::APPLY_VEHICLE_PRESET_BY_HASH, reset_call);
+                        }
+                        vise::NativeCall preset_call{};
+                        preset_call.push_handle(entity_);
+                        preset_call.push_u32(next_preset);
+                        const bool fitted = apply_vehicle_kit(
+                            next_preset,
+                            [&](uint32_t part) {
+                                return inv.call<bool>(natives::hash::IS_MOD_INSTALLED_ON_VEHICLE, entity_, part);
+                            },
+                            [&]() {
+                                return inv.call_raw(natives::hash::APPLY_VEHICLE_PRESET_BY_HASH, preset_call);
+                            },
+                            [&](uint32_t part) {
+                                inv.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, entity_, part, false);
+                            });
+                        if (fitted) {
+                            entity_applied_preset_ = next_preset;
+                            inplace_reapply_timer_ = kInPlacePresetReapplyDelay;
+                            ++preview_count_;
+                        } else {
+                            delete_entity(inv, HoverPreviewKind::Vehicle, entity_);
+                            entity_ = {};
+                            entity_applied_preset_ = 0u;
+                            entity_is_other_kit_ = false;
+                            inplace_reapply_timer_ = 0.0;
+                            release_model(inv);
+                            phase_ = Phase::Finished;
+                        }
+                    }
+                } else if (inplace_reapply_timer_ > 0.0) {
+                    inplace_reapply_timer_ -= step;
+                    if (inplace_reapply_timer_ <= 0.0) {
+                        inplace_reapply_timer_ = 0.0;
+                        if (entity_applied_preset_ != 0u && !entity_is_other_kit_) {
+                            vise::NativeCall reapply_call{};
+                            reapply_call.push_handle(entity_);
+                            reapply_call.push_u32(entity_applied_preset_);
+                            (void)inv.call_raw(natives::hash::APPLY_VEHICLE_PRESET_BY_HASH, reapply_call);
+                        }
+                    }
+                }
             } else {
                 entity_ = {};
+                entity_applied_preset_ = 0u;
+                entity_is_other_kit_ = false;
+                pending_inplace_preset_ = 0u;
+                inplace_reapply_timer_ = 0.0;
                 release_model(inv);
                 phase_ = Phase::Finished;
             }
@@ -705,6 +808,7 @@ void HoverPreview::tick(const natives::Invoker& inv, vise::NativeHandle ped, dou
             bool transient_retry = false;
             if (pose && tasks_.submit(inv, target, pose->position, spawn_heading, task_, transient_retry)) {
                 task_target_ = target;
+                task_preset_hash_mode_ = plan_vehicle_preview_create(target).preset_hash_mode;
                 heading_ = spawn_heading;
                 if (target.kind == HoverPreviewKind::Vehicle) {
                     turntable_model_ = target.hash;
@@ -731,6 +835,7 @@ void HoverPreview::tick(const natives::Invoker& inv, vise::NativeHandle ped, dou
             bool transient_retry = false;
             if (pose && tasks_.submit(inv, target, pose->position, spawn_heading, task_, transient_retry)) {
                 task_target_ = target;
+                task_preset_hash_mode_ = plan_vehicle_preview_create(target).preset_hash_mode;
                 heading_ = spawn_heading;
                 if (target.kind == HoverPreviewKind::Vehicle) {
                     turntable_model_ = target.hash;
