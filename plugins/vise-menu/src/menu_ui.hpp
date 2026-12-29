@@ -577,9 +577,11 @@ public:
     [[nodiscard]] bool is_key_capture_active() const noexcept { return key_capture_active_; }
     [[nodiscard]] KeyCaptureResult poll_row_binding_keys(const std::function<bool(int vk)>& key_down);
 
-    // Builds the row's page fresh (English, ids assigned) and returns that row.
+    // Builds the row's page fresh (English, ids assigned) and returns that row
+    // (resolving legacy_row_aliases when needed).
     // OVERLAY THREAD ONLY (same as run_row_by_id).
-    [[nodiscard]] std::optional<MenuRow> find_row_by_id(std::string_view row_id);
+    [[nodiscard]] std::optional<MenuRow> find_row_by_id(std::string_view row_id,
+                                                        bool* out_page_bindable = nullptr);
     // Builds a single untranslated page snapshot with stable row ids assigned.
     // Returns std::nullopt when no builder is installed or `page_id` falls back
     // to another page (e.g. unknown page falling back to "main").

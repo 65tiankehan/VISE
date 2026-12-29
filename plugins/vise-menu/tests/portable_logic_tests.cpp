@@ -6804,7 +6804,7 @@ void test_zh_cn_override_prefix_precedence_and_v101_i18n() {
     check_zh("Skipping Meet the Heders can leave Lorena's BuckMe payee missing and block the Halifax quest. If the car is stuck in the moving truck, try pumping LT to reverse out. Advances the story to this node. Use a separate save slot. Follow the game's mission prompt.",
              "跳过“Meet the Heders”可能导致 Lorena 的 BuckMe 收款人缺失并卡住 Halifax 任务。若车辆卡在搬家卡车内，可尝试点按 LT 倒车脱困。此操作会将剧情推进到此节点，请使用独立存档位并按游戏提示继续。");
     check_zh("Skipping Meet the Heders can leave Lorena's BuckMe payee missing and block the Halifax quest. If the car is stuck in the moving truck, try pumping LT to reverse out. Marks this node complete. Press twice within 3 seconds to confirm. Requires free roam. Use a separate save slot.",
-             "跳过“Meet the Heders”可能导致 Lorena 的 BuckMe 收款人缺失并卡住 Halifax 任务。若车辆卡在搬家卡车中，可尝试轻点 LT 倒车脱困。将该节点标记为完成。3 秒内按两次确认，需处于自由探索状态，请使用独立存档位。");
+             "跳过“Meet the Heders”可能导致 Lorena 的 BuckMe 收款人缺失并卡住 Halifax 任务。若车辆卡在搬家货车内，可尝试点按 LT 倒车脱困。将该节点标记为完成。3 秒内按两次确认，需处于自由探索状态，请使用独立存档位。");
     check_zh("Spawned bodyguard: John", "已生成保镖：John");
     check_zh("Could not save vehicle. Check the name, space, and save file.",
              "无法保存载具。请检查名称、空间与存档文件。");

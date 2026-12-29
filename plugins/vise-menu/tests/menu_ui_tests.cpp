@@ -9305,6 +9305,11 @@ struct TrainerTestAccess {
         pending.display_name = "Tempesta";
     }
 
+    static void clear_recent_vehicle_spawns(Trainer& trainer) {
+        std::lock_guard<std::mutex> lk(trainer.state_mutex_);
+        trainer.favorites_.clear_recent_spawns();
+    }
+
     static void seed_spawn_result_with_preset(Trainer& trainer, vise::NativeHandle owner,
                                               vise::NativeHandle vehicle, std::string model_name,
                                               std::string display_name, uint32_t factory_preset) {
@@ -17753,6 +17758,7 @@ void test_vehicle_standout_and_live_presets_454() {
         uint64_t veh_model = natives::model_hash64("caracara4x4");
         MockManagedU32Array preset_array{};
         std::vector<std::pair<uint64_t, uint32_t>> applied_presets;
+        std::vector<vise::NativeHandle> deleted_entities;
         int get_possible_calls = 0;
 
         static void VISE_CALL log_fn(void*, vise_log_level_t, vise_str_view_t) noexcept {}
@@ -17804,6 +17810,11 @@ void test_vehicle_standout_and_live_presets_454() {
                 case natives::hash::APPLY_VEHICLE_PRESET_BY_HASH:
                     if (nc->arg_count >= 3u) {
                         st->applied_presets.emplace_back(nc->args[0], static_cast<uint32_t>(nc->args[2]));
+                    }
+                    break;
+                case natives::hash::DELETE_ENTITY_DEFERRED:
+                    if (nc->arg_count >= 2u) {
+                        st->deleted_entities.push_back(vise::NativeHandle{nc->args[0], nc->args[1]});
                     }
                     break;
                 default:
@@ -17962,10 +17973,66 @@ void test_vehicle_standout_and_live_presets_454() {
 
         // Legacy/model Submenu row_id forwards key capture & run_row_by_id to veh_versions_<model>/stock.
         CHECK(ui.run_row_by_id("veh_cat_super/progen_emerus").status == RowRunOutcome::Status::Ran);
+        // Legacy version-page stock row_id resolves to veh_versions_<model>/stock.
+        const RowRunOutcome legacy_stock_run = ui.run_row_by_id("veh_versions_emerus/progen_emerus");
+        CHECK(legacy_stock_run.status == RowRunOutcome::Status::Ran &&
+              legacy_stock_run.label == "Progen Emerus");
         // Legacy removed same-category variant row_id resolves to veh_versions_<model>/<0xhex>.
         const RowRunOutcome legacy_variant_run = ui.run_row_by_id("veh_cat_super/pegassi_tempesta_wrapped_1");
         CHECK(legacy_variant_run.status == RowRunOutcome::Status::Ran &&
               legacy_variant_run.label == "Pegassi Tempesta (Wrapped 1)");
+        // Control-pipe status queries resolve legacy aliases too and preserve the requested legacy row_id.
+        {
+            HudState status_hud{};
+            ControlPipeRequest status_req{};
+            status_req.cmd = ControlPipeCmd::Status;
+            status_req.row_id = "veh_cat_super/pegassi_tempesta_wrapped_1";
+            const std::string variant_status = execute_control_pipe_request(
+                status_req, ui, trainer, status_hud, true, "\\\\.\\pipe\\VISE-Menu-Control");
+            CHECK(variant_status.find("\"ok\":true") != std::string::npos);
+            CHECK(variant_status.find("\"id\":\"veh_cat_super/pegassi_tempesta_wrapped_1\"") != std::string::npos);
+            CHECK(variant_status.find("\"page\":\"veh_cat_super\"") != std::string::npos);
+            CHECK(variant_status.find("\"kind\":\"action\"") != std::string::npos);
+            CHECK(variant_status.find("\"bindable\":true") != std::string::npos);
+
+            status_req.row_id = "veh_versions_emerus/progen_emerus";
+            const std::string stock_status = execute_control_pipe_request(
+                status_req, ui, trainer, status_hud, true, "\\\\.\\pipe\\VISE-Menu-Control");
+            CHECK(stock_status.find("\"ok\":true") != std::string::npos);
+            CHECK(stock_status.find("\"id\":\"veh_versions_emerus/progen_emerus\"") != std::string::npos);
+            CHECK(stock_status.find("\"page\":\"veh_versions_emerus\"") != std::string::npos);
+            CHECK(stock_status.find("\"kind\":\"action\"") != std::string::npos);
+            CHECK(stock_status.find("\"bindable\":true") != std::string::npos);
+        }
+        // Saved profile bindings migrate both category-page same-category variants and version-page stock rows.
+        {
+            const auto tmp_cfg = std::filesystem::temp_directory_path(ec) / L"vise_menu_legacy_bind_migrate.json";
+            std::filesystem::remove(tmp_cfg, ec);
+            Trainer seed_trainer{};
+            seed_trainer.set_settings_file_path(tmp_cfg);
+            (void)seed_trainer.load_settings();
+            CHECK(seed_trainer.bind_row_key(
+                      "veh_versions_emerus/progen_emerus", "Progen Emerus",
+                      *parse_key_chord("Ctrl+F10")).verdict == RowBindVerdict::Ok);
+            CHECK(seed_trainer.bind_row_key(
+                      "veh_cat_super/pegassi_tempesta_wrapped_1", "Pegassi Tempesta (Wrapped 1)",
+                      *parse_key_chord("Ctrl+F11")).verdict == RowBindVerdict::Ok);
+            CHECK(std::filesystem::exists(tmp_cfg));
+
+            Trainer migrate_trainer{};
+            migrate_trainer.set_settings_file_path(tmp_cfg);
+            (void)migrate_trainer.load_settings();
+            const RowKeyBindingSet migrated = migrate_trainer.row_key_bindings();
+            CHECK(migrated.items.size() == 2u);
+            bool saw_stock = false;
+            bool saw_var = false;
+            for (const auto& item : migrated.items) {
+                if (item.row_id == "veh_versions_emerus/stock") saw_stock = true;
+                if (item.row_id.starts_with("veh_versions_tempesta/0x")) saw_var = true;
+            }
+            CHECK(saw_stock && saw_var);
+            std::filesystem::remove(tmp_cfg, ec);
+        }
         CHECK(ui.begin_key_capture());
         CHECK(ui.is_key_capture_active());
         ui.cancel_text_input();
@@ -18121,16 +18188,20 @@ void test_vehicle_standout_and_live_presets_454() {
               trainer.recent_vehicle_spawns()[0].model == "bison1800" &&
               trainer.recent_vehicle_spawns()[0].factory_preset == 0x2F56BEA2u);
 
-        // If a preset-created entity returns a mismatched model, Trainer must abort
-        // without accepting it into recent spawns.
-        const std::size_t recent_before = trainer.recent_vehicle_spawns().size();
+        // If a preset-created entity returns a mismatched model, Trainer must delete
+        // the mismatched entity and abort without recording it into recent spawns.
+        TrainerTestAccess::clear_recent_vehicle_spawns(trainer);
+        CHECK(trainer.recent_vehicle_spawns().empty());
+        host.deleted_entities.clear();
         host.veh_model = natives::model_hash64("emerus");
         TrainerTestAccess::seed_spawn_result_with_preset(
             trainer, host.ped, host.veh, "bison1800", "Alpha Bison", 0x2F56BEA2u);
         trainer.on_script_tick(0.016);
         trainer.on_script_tick(0.15);
-        CHECK(trainer.recent_vehicle_spawns().size() == recent_before);
-        CHECK(trainer.recent_vehicle_spawns()[0].model == "bison1800");
+        CHECK(trainer.recent_vehicle_spawns().empty());
+        CHECK(host.deleted_entities.size() == 1u &&
+              host.deleted_entities[0].lo == host.veh.lo &&
+              host.deleted_entities[0].hi == host.veh.hi);
         host.veh_model = saved_veh_model;
 
         std::filesystem::remove(tmp_favs, ec);

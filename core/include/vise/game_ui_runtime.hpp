@@ -916,10 +916,14 @@ struct GameUiRuntime {
     // nothing claimed (an app that shows no screen of its own); a release under
     // another token, with nothing claimed, leaves it.
     std::atomic<uint32_t> phone_nav_paused_app{0u};
-    // Steady-clock timestamp (ms) when the current launch hold was set, so a
-    // dropped launch whose app never claims an overlay auto-expires and never
-    // freezes home-screen paging permanently.
+    // Steady-clock timestamp (ms) when the current launch hold was set, so an
+    // unaccepted/dropped launch whose app never polls or claims an overlay
+    // auto-expires and never freezes home-screen paging permanently.
     std::atomic<uint64_t> phone_nav_paused_since_ms{0u};
+    // True once the launched app has accepted its launch (via phone_app_poll,
+    // or for stock/clone launches handled directly by the game); accepted holds
+    // stay active until focus changes or overlay_set(id, false).
+    std::atomic<bool> phone_nav_paused_accepted{false};
     // Set by flush_phone_apps when a grid fill finishes with no focused tile,
     // consumed by phone_nav_tick on the game thread to arm focus_wait.
     std::atomic<bool> phone_nav_arm_focus{false};

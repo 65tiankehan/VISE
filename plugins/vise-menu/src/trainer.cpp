@@ -11411,15 +11411,20 @@ MenuSettings Trainer::load_settings() {
         RowKeyBindingSet migrated_bindings = profile.row_bindings;
         for (auto& b : migrated_bindings.items) {
             const std::string_view page_id = row_id_page(b.row_id);
-            if (!page_id.starts_with("veh_cat_")) {
-                continue;
-            }
-            for (const auto& variant : kVehicleVariants) {
-                if (page_id == variant.category && !is_cross_category_vehicle_variant(variant) &&
-                    b.row_id == make_row_id(variant.category, variant.display)) {
-                    b.row_id = make_row_id("veh_versions_" + std::string(variant.model),
-                                           format_hash32(variant.preset_hash));
-                    break;
+            if (page_id.starts_with("veh_cat_")) {
+                for (const auto& variant : kVehicleVariants) {
+                    if (page_id == variant.category && !is_cross_category_vehicle_variant(variant) &&
+                        b.row_id == make_row_id(variant.category, variant.display)) {
+                        b.row_id = make_row_id("veh_versions_" + std::string(variant.model),
+                                               format_hash32(variant.preset_hash));
+                        break;
+                    }
+                }
+            } else if (page_id.starts_with("veh_versions_")) {
+                const std::string_view model_name = page_id.substr(std::string_view("veh_versions_").size());
+                if (const auto* model = factory::find_model(model_name);
+                    model != nullptr && b.row_id == make_row_id(page_id, model->display)) {
+                    b.row_id = make_row_id(page_id, "stock");
                 }
             }
         }
@@ -15336,6 +15341,10 @@ MenuPage Trainer::build_vehicle_versions_page(const std::string& id) {
                                             fav_snapshot.is_favorite(model->model), 0u);
     stock_row.id = make_row_id(id, "stock");
     stock_row.right_text = "STOCK";
+    if (const std::string legacy_stock_id = make_row_id(id, model->display);
+        legacy_stock_id != stock_row.id) {
+        page.legacy_row_aliases.emplace_back(legacy_stock_id, stock_row.id);
+    }
     page.rows.push_back(std::move(stock_row));
     for (size_t i = model->first; i < model->first + model->count; ++i) {
         const auto& version = factory::versions[i];

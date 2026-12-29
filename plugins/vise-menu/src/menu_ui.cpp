@@ -2733,8 +2733,8 @@ KeyCaptureResult MenuUi::poll_row_binding_keys(const std::function<bool(int vk)>
     return result;
 }
 
-std::optional<MenuRow> MenuUi::find_row_by_id(std::string_view row_id) {
-    return find_row_by_id_impl(row_id, nullptr);
+std::optional<MenuRow> MenuUi::find_row_by_id(std::string_view row_id, bool* out_page_bindable) {
+    return find_row_by_id_impl(row_id, out_page_bindable);
 }
 
 std::optional<MenuPage> MenuUi::build_page_snapshot(std::string_view page_id) const {

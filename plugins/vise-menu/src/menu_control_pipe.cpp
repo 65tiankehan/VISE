@@ -260,23 +260,23 @@ std::string execute_control_pipe_request(const ControlPipeRequest& req,
             st.freecam = hud.freecam_active;
 
             if (!req.row_id.empty()) {
-                const std::string_view pid = row_id_page(req.row_id);
-                std::optional<MenuPage> page = ui.build_page_snapshot(pid);
-                if (!page) {
+                bool page_bindable = true;
+                std::optional<MenuRow> row = ui.find_row_by_id(req.row_id, &page_bindable);
+                if (!row) {
                     return format_control_pipe_error("not_found", "status", req.row_id);
                 }
                 const auto bind_map = build_bind_hotkey_map(binds);
-                bool found = false;
-                for (const auto& r : page->rows) {
-                    if (r.id == req.row_id) {
-                        st.queried_row = make_row_entry(r, pid, page->bindable, bind_map);
-                        found = true;
-                        break;
+                ControlPipeRowEntry entry = make_row_entry(
+                    *row, row_id_page(req.row_id), page_bindable, bind_map);
+                if (entry.id != req.row_id) {
+                    if (entry.hotkey.empty()) {
+                        if (const auto it = bind_map.find(req.row_id); it != bind_map.end()) {
+                            entry.hotkey = it->second;
+                        }
                     }
+                    entry.id = req.row_id;
                 }
-                if (!found) {
-                    return format_control_pipe_error("not_found", "status", req.row_id);
-                }
+                st.queried_row = std::move(entry);
             }
             return format_control_pipe_status(st);
         }

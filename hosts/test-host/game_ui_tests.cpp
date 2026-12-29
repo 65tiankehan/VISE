@@ -14702,8 +14702,10 @@ bool test_phone_reminder_clear_and_focus_recovery()
     CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
     CHECK(!runtime.phone_nav_paused.load());
 
-    // 5) Dropped launch safety auto-expiry: hold expires after 1.5s if no overlay claims,
-    //    but never expires while an overlay is active.
+    // 5) Launch hold expiry distinguishes accepted app work from dropped launches:
+    //    - Active overlay or accepted no-screen launch (polled via phone_app_poll)
+    //      preserves the hold past 1.5s until focus changes or overlay_set(id, false).
+    //    - Unaccepted/dropped launch (never polled, no overlay) auto-expires after 1.5s.
     CHECK(api->phone_open_app(api->ctx, app_id, nullptr) == VISE_OK);
     CHECK(api->phone_app_poll(api->ctx, app_id, &opened) == VISE_OK && opened == app_id);
     CHECK(runtime.phone_nav_paused.load());
@@ -14716,13 +14718,25 @@ bool test_phone_reminder_clear_and_focus_recovery()
     CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
     CHECK(!runtime.phone_nav_paused.load());
 
+    // Accepted no-screen launch (polled, no overlay claimed) must retain its hold past 1.5s.
     CHECK(api->phone_open_app(api->ctx, app_id, nullptr) == VISE_OK);
     CHECK(api->phone_app_poll(api->ctx, app_id, &opened) == VISE_OK && opened == app_id);
+    CHECK(runtime.phone_nav_paused.load());
+    const uint64_t accepted_since = runtime.phone_nav_paused_since_ms.load();
+    runtime.phone_nav_paused_since_ms.store(accepted_since - 10000u, std::memory_order_release);
+    game_ui_game_thread_tick(runtime);
+    CHECK(runtime.phone_nav_paused.load());
+    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
+    CHECK(!runtime.phone_nav_paused.load());
+
+    // Unaccepted/dropped launch (never polled, no overlay) auto-expires after 1.5s.
+    CHECK(api->phone_open_app(api->ctx, app_id, nullptr) == VISE_OK);
     CHECK(runtime.phone_nav_paused.load());
     const uint64_t dropped_since = runtime.phone_nav_paused_since_ms.load();
     runtime.phone_nav_paused_since_ms.store(dropped_since - 1600u, std::memory_order_release);
     game_ui_game_thread_tick(runtime);
     CHECK(!runtime.phone_nav_paused.load());
+    CHECK(api->phone_app_poll(api->ctx, app_id, &opened) == VISE_OK && opened == app_id);
 
     game_ui_set_phone_key_source(nullptr);
     game_ui_phone_event_original().store(nullptr);
