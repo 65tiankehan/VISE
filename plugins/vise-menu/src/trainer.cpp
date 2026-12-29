@@ -11409,24 +11409,28 @@ MenuSettings Trainer::load_settings() {
             criminal_.refresh_timer = 1.0;
         }
         RowKeyBindingSet migrated_bindings = profile.row_bindings;
+        std::unordered_set<std::string> occupied_row_ids;
+        occupied_row_ids.reserve(migrated_bindings.items.size());
+        for (const auto& b : migrated_bindings.items) {
+            occupied_row_ids.insert(b.row_id);
+        }
         for (auto& b : migrated_bindings.items) {
             const std::string_view page_id = row_id_page(b.row_id);
+            std::string target_id;
             if (page_id.starts_with("veh_cat_")) {
-                bool migrated_entry = false;
                 for (const auto& variant : kVehicleVariants) {
                     if (page_id == variant.category && !is_cross_category_vehicle_variant(variant) &&
                         b.row_id == make_row_id(variant.category, variant.display)) {
-                        b.row_id = make_row_id("veh_versions_" + std::string(variant.model),
-                                               format_hash32(variant.preset_hash));
-                        migrated_entry = true;
+                        target_id = make_row_id("veh_versions_" + std::string(variant.model),
+                                                format_hash32(variant.preset_hash));
                         break;
                     }
                 }
-                if (!migrated_entry) {
+                if (target_id.empty()) {
                     for (const auto& entry : kVehicleCatalog) {
                         if (page_id == entry.category && factory::find_model(entry.model) != nullptr &&
                             b.row_id == make_row_id(entry.category, entry.display)) {
-                            b.row_id = make_row_id("veh_versions_" + std::string(entry.model), "stock");
+                            target_id = make_row_id("veh_versions_" + std::string(entry.model), "stock");
                             break;
                         }
                     }
@@ -11435,8 +11439,13 @@ MenuSettings Trainer::load_settings() {
                 const std::string_view model_name = page_id.substr(std::string_view("veh_versions_").size());
                 if (const auto* model = factory::find_model(model_name);
                     model != nullptr && b.row_id == make_row_id(page_id, model->display)) {
-                    b.row_id = make_row_id(page_id, "stock");
+                    target_id = make_row_id(page_id, "stock");
                 }
+            }
+            if (!target_id.empty() && target_id != b.row_id && occupied_row_ids.count(target_id) == 0u) {
+                occupied_row_ids.erase(b.row_id);
+                b.row_id = target_id;
+                occupied_row_ids.insert(std::move(target_id));
             }
         }
         row_bindings_ = sanitize_row_key_bindings(std::move(migrated_bindings));

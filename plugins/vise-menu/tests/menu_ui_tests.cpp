@@ -18059,6 +18059,41 @@ void test_vehicle_standout_and_live_presets_454() {
             }
             CHECK(saw_stock && saw_var && saw_cat_model);
             std::filesystem::remove(tmp_cfg, ec);
+
+            // Collision guard: when both legacy category-model and canonical stock bindings exist
+            // (in either order), migration preserves both without dropping either binding.
+            for (int order = 0; order < 2; ++order) {
+                std::filesystem::remove(tmp_cfg, ec);
+                Trainer col_seed{};
+                col_seed.set_settings_file_path(tmp_cfg);
+                (void)col_seed.load_settings();
+                if (order == 0) {
+                    CHECK(col_seed.bind_row_key("veh_cat_super/progen_emerus", "Progen Emerus",
+                                                *parse_key_chord("Ctrl+F10")).verdict == RowBindVerdict::Ok);
+                    CHECK(col_seed.bind_row_key("veh_versions_emerus/stock", "Progen Emerus",
+                                                *parse_key_chord("Ctrl+F11")).verdict == RowBindVerdict::Ok);
+                } else {
+                    CHECK(col_seed.bind_row_key("veh_versions_emerus/stock", "Progen Emerus",
+                                                *parse_key_chord("Ctrl+F11")).verdict == RowBindVerdict::Ok);
+                    CHECK(col_seed.bind_row_key("veh_cat_super/progen_emerus", "Progen Emerus",
+                                                *parse_key_chord("Ctrl+F10")).verdict == RowBindVerdict::Ok);
+                }
+                Trainer col_loaded{};
+                col_loaded.set_settings_file_path(tmp_cfg);
+                (void)col_loaded.load_settings();
+                const RowKeyBindingSet kept = col_loaded.row_key_bindings();
+                CHECK(kept.items.size() == 2u);
+                bool has_cat = false;
+                bool has_stk = false;
+                for (const auto& item : kept.items) {
+                    if (item.row_id == "veh_cat_super/progen_emerus" &&
+                        item.chord == *parse_key_chord("Ctrl+F10")) has_cat = true;
+                    if (item.row_id == "veh_versions_emerus/stock" &&
+                        item.chord == *parse_key_chord("Ctrl+F11")) has_stk = true;
+                }
+                CHECK(has_cat && has_stk);
+                std::filesystem::remove(tmp_cfg, ec);
+            }
         }
         CHECK(ui.begin_key_capture());
         CHECK(ui.is_key_capture_active());

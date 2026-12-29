@@ -9119,8 +9119,8 @@ void phone_event_checked(void* user)
                             app.pending_launches == 0u) {
                             phone_queue_launch(app);
                             runtime.phone_accept = {call.event, app.id, event[1]};
+                            phone_nav_hold(runtime, home, app.id, runtime.phone_focus.clone);
                         }
-                        phone_nav_hold(runtime, home, app.id, runtime.phone_focus.clone);
                         return;
                     }
                 }
