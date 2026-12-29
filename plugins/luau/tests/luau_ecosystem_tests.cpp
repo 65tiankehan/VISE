@@ -20033,6 +20033,36 @@ bool dev_bridge_tests()
             CHECK(!std::get<std::string>(probe.at("error").value).empty());
         }
 
+        // Verify resident dev_eval session persists across calls (so pose overrides and pending
+        // anim streams survive past /v1/eval) and resets cleanly on dev_reload.
+        {
+            std::string json;
+            vise_status_t st = VISE_ERR_INTERNAL;
+            CHECK(eval_with_ticks(host, "dev_persist_probe = 77; return dev_persist_probe",
+                                  2000u, json, st));
+            CHECK(st == VISE_OK);
+            vise::luau::DataObject obj;
+            CHECK(parse_obj(json, obj));
+            CHECK(std::get<bool>(obj["ok"].value));
+            CHECK(std::get<double>(obj["result"].value) == 77.0);
+
+            CHECK(eval_with_ticks(host, "return dev_persist_probe", 2000u, json, st));
+            CHECK(st == VISE_OK);
+            CHECK(parse_obj(json, obj));
+            CHECK(std::get<bool>(obj["ok"].value));
+            CHECK(std::get<double>(obj["result"].value) == 77.0);
+
+            std::vector<char> reload_buf(4096u);
+            std::size_t reload_len = 0u;
+            CHECK(host.dev_reload(reload_buf.data(), reload_buf.size(), &reload_len) == VISE_OK);
+
+            CHECK(eval_with_ticks(host, "return dev_persist_probe == nil", 2000u, json, st));
+            CHECK(st == VISE_OK);
+            CHECK(parse_obj(json, obj));
+            CHECK(std::get<bool>(obj["ok"].value));
+            CHECK(std::get<bool>(obj["result"].value) == true);
+        }
+
         host.plugin.stop();
     }
 
