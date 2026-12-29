@@ -733,11 +733,18 @@ bool test_win64_suspend_while_threads_start()
         }
         Sleep(1);
     }
+    // None may be left suspended: SuspendThread returns the count from before.
+    bool all_resumed = true;
+    for (HANDLE starter : starters) {
+        all_resumed = SuspendThread(starter) == 0u && all_resumed;
+        (void)ResumeThread(starter);
+    }
     g_stop_starting.store(true);
     for (HANDLE starter : starters) {
         (void)WaitForSingleObject(starter, 2000);
         (void)CloseHandle(starter);
     }
+    CHECK(all_resumed);
     CHECK(suspended > 0u);
     CHECK(g_threads_started.load() > 0u);
     return true;
