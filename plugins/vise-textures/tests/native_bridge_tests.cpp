@@ -56,6 +56,14 @@ int main(int argc, char** argv) {
     const auto read = reinterpret_cast<Read>(GetProcAddress(runner, "runner_read"));
     const auto close = reinterpret_cast<Close>(GetProcAddress(runner, "runner_close"));
     if (!open || !read || !close) return 1;
+    // Windows' xinput1_4.dll is loaded before the proxy of the same name.
+    const HMODULE windows = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    std::filesystem::copy_file(std::filesystem::path(argv[1]), root / "xinput1_4.dll");
+    const HMODULE proxy = LoadLibraryW((root / "xinput1_4.dll").c_str());
+    if (!windows || !proxy || windows == proxy) return 1;
+    check(vise_textures::find_native_file_bridge(root) != nullptr, "the proxy is found behind Windows' xinput1_4.dll");
+    FreeLibrary(proxy);
+    FreeLibrary(windows);
     void** slot = nt_read_slot();
     if (!slot) return 1;
     void* original = *slot;
