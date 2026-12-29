@@ -11412,12 +11412,23 @@ MenuSettings Trainer::load_settings() {
         for (auto& b : migrated_bindings.items) {
             const std::string_view page_id = row_id_page(b.row_id);
             if (page_id.starts_with("veh_cat_")) {
+                bool migrated_entry = false;
                 for (const auto& variant : kVehicleVariants) {
                     if (page_id == variant.category && !is_cross_category_vehicle_variant(variant) &&
                         b.row_id == make_row_id(variant.category, variant.display)) {
                         b.row_id = make_row_id("veh_versions_" + std::string(variant.model),
                                                format_hash32(variant.preset_hash));
+                        migrated_entry = true;
                         break;
+                    }
+                }
+                if (!migrated_entry) {
+                    for (const auto& entry : kVehicleCatalog) {
+                        if (page_id == entry.category && factory::find_model(entry.model) != nullptr &&
+                            b.row_id == make_row_id(entry.category, entry.display)) {
+                            b.row_id = make_row_id("veh_versions_" + std::string(entry.model), "stock");
+                            break;
+                        }
                     }
                 }
             } else if (page_id.starts_with("veh_versions_")) {

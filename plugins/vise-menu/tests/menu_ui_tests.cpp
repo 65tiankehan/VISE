@@ -18003,8 +18003,30 @@ void test_vehicle_standout_and_live_presets_454() {
             CHECK(stock_status.find("\"page\":\"veh_versions_emerus\"") != std::string::npos);
             CHECK(stock_status.find("\"kind\":\"action\"") != std::string::npos);
             CHECK(stock_status.find("\"bindable\":true") != std::string::npos);
+
+            // Bindable model-submenu rows resolve bindable metadata, stock hotkey, and list_rows filter.
+            CHECK(trainer.bind_row_key(
+                      "veh_versions_emerus/stock", "Progen Emerus",
+                      *parse_key_chord("Ctrl+F12")).verdict == RowBindVerdict::Ok);
+            status_req.row_id = "veh_cat_super/progen_emerus";
+            const std::string submenu_status = execute_control_pipe_request(
+                status_req, ui, trainer, status_hud, true, "\\\\.\\pipe\\VISE-Menu-Control");
+            CHECK(submenu_status.find("\"ok\":true") != std::string::npos);
+            CHECK(submenu_status.find("\"id\":\"veh_cat_super/progen_emerus\"") != std::string::npos);
+            CHECK(submenu_status.find("\"bindable\":true") != std::string::npos);
+            CHECK(submenu_status.find("\"hotkey\":\"Ctrl+F12\"") != std::string::npos);
+
+            ControlPipeRequest list_req{};
+            list_req.cmd = ControlPipeCmd::ListRows;
+            list_req.page = "veh_cat_super";
+            list_req.bindable_only = true;
+            const std::string bindable_list = execute_control_pipe_request(
+                list_req, ui, trainer, status_hud, true, "\\\\.\\pipe\\VISE-Menu-Control");
+            CHECK(bindable_list.find("\"id\":\"veh_cat_super/progen_emerus\"") != std::string::npos);
+            CHECK(bindable_list.find("\"hotkey\":\"Ctrl+F12\"") != std::string::npos);
+            CHECK(trainer.clear_row_key_binding("veh_versions_emerus/stock"));
         }
-        // Saved profile bindings migrate both category-page same-category variants and version-page stock rows.
+        // Saved profile bindings migrate category-page variants, category base models, and version-page stock rows.
         {
             const auto tmp_cfg = std::filesystem::temp_directory_path(ec) / L"vise_menu_legacy_bind_migrate.json";
             std::filesystem::remove(tmp_cfg, ec);
@@ -18017,20 +18039,25 @@ void test_vehicle_standout_and_live_presets_454() {
             CHECK(seed_trainer.bind_row_key(
                       "veh_cat_super/pegassi_tempesta_wrapped_1", "Pegassi Tempesta (Wrapped 1)",
                       *parse_key_chord("Ctrl+F11")).verdict == RowBindVerdict::Ok);
+            CHECK(seed_trainer.bind_row_key(
+                      "veh_cat_super/pegassi_tempesta", "Pegassi Tempesta",
+                      *parse_key_chord("Ctrl+F12")).verdict == RowBindVerdict::Ok);
             CHECK(std::filesystem::exists(tmp_cfg));
 
             Trainer migrate_trainer{};
             migrate_trainer.set_settings_file_path(tmp_cfg);
             (void)migrate_trainer.load_settings();
             const RowKeyBindingSet migrated = migrate_trainer.row_key_bindings();
-            CHECK(migrated.items.size() == 2u);
+            CHECK(migrated.items.size() == 3u);
             bool saw_stock = false;
             bool saw_var = false;
+            bool saw_cat_model = false;
             for (const auto& item : migrated.items) {
                 if (item.row_id == "veh_versions_emerus/stock") saw_stock = true;
                 if (item.row_id.starts_with("veh_versions_tempesta/0x")) saw_var = true;
+                if (item.row_id == "veh_versions_tempesta/stock") saw_cat_model = true;
             }
-            CHECK(saw_stock && saw_var);
+            CHECK(saw_stock && saw_var && saw_cat_model);
             std::filesystem::remove(tmp_cfg, ec);
         }
         CHECK(ui.begin_key_capture());

@@ -7651,6 +7651,7 @@ void phone_sync_save_session(GameUiRuntime& runtime) noexcept
     runtime.phone_nav_paused_app.store(0u, std::memory_order_release);
     runtime.phone_nav_paused_since_ms.store(0u, std::memory_order_release);
     runtime.phone_nav_paused_accepted.store(false, std::memory_order_release);
+    runtime.phone_nav_paused_timed_out.store(false, std::memory_order_release);
     runtime.phone_nav_arm_focus.store(false, std::memory_order_release);
     runtime.phone_column_turn.store(0u, std::memory_order_release);
     runtime.phone_focus = {};
@@ -9039,6 +9040,7 @@ void phone_nav_hold(GameUiRuntime& runtime, uint64_t home, uint32_t app_id,
     runtime.phone_nav_paused_home.store(home, std::memory_order_release);
     runtime.phone_nav_paused_since_ms.store(phone_now_ms(), std::memory_order_release);
     runtime.phone_nav_paused_accepted.store(accepted, std::memory_order_release);
+    runtime.phone_nav_paused_timed_out.store(false, std::memory_order_release);
     runtime.phone_nav_paused.store(true, std::memory_order_release);
 }
 
@@ -9153,8 +9155,11 @@ void phone_event_checked(void* user)
 
     if (type != phone_event_focus_lost && type != phone_event_focus)
         return;
-    if (type == phone_event_focus)
+    if (type == phone_event_focus) {
+        std::lock_guard<std::mutex> hold(runtime.phone_nav_hold_mutex);
         runtime.phone_nav_paused.store(false, std::memory_order_release);
+        runtime.phone_nav_paused_timed_out.store(false, std::memory_order_release);
+    }
 
     // Some transitions deliver the next focus before the loss. Advance
     // exactly once, and ignore a repeated focus or a stale loss.
@@ -10628,8 +10633,10 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
             // a script can open an app before this first tick meets the home.
             {
                 std::lock_guard<std::mutex> hold(runtime.phone_nav_hold_mutex);
-                if (runtime.phone_nav_paused_home.load(std::memory_order_acquire) != home)
+                if (runtime.phone_nav_paused_home.load(std::memory_order_acquire) != home) {
                     runtime.phone_nav_paused.store(false, std::memory_order_release);
+                    runtime.phone_nav_paused_timed_out.store(false, std::memory_order_release);
+                }
             }
             return;
         }
@@ -10649,6 +10656,7 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
                 !runtime.phone_nav_paused_accepted.load(std::memory_order_acquire) &&
                 runtime.phone_nav_paused_since_ms.load(std::memory_order_acquire) == since) {
                 runtime.phone_nav_paused.store(false, std::memory_order_release);
+                runtime.phone_nav_paused_timed_out.store(true, std::memory_order_release);
                 nav_paused = false;
             }
         }
@@ -14364,9 +14372,16 @@ vise_status_t VISE_CALL api_phone_app_poll(void* ctx, uint32_t id, uint32_t* out
                 --app.pending_launches;
                 *out = id;
                 std::lock_guard<std::mutex> hold(runtime->phone_nav_hold_mutex);
-                if (runtime->phone_nav_paused.load(std::memory_order_acquire) &&
-                    runtime->phone_nav_paused_app.load(std::memory_order_acquire) == id) {
-                    runtime->phone_nav_paused_accepted.store(true, std::memory_order_release);
+                if (runtime->phone_nav_paused_app.load(std::memory_order_acquire) == id) {
+                    if (runtime->phone_nav_paused.load(std::memory_order_acquire)) {
+                        runtime->phone_nav_paused_accepted.store(true, std::memory_order_release);
+                    } else if (runtime->phone_nav_paused_timed_out.load(std::memory_order_acquire) &&
+                               runtime->phone_nav_paused_home.load(std::memory_order_acquire) ==
+                                   runtime->phone_home.load(std::memory_order_acquire)) {
+                        runtime->phone_nav_paused_timed_out.store(false, std::memory_order_release);
+                        runtime->phone_nav_paused_accepted.store(true, std::memory_order_release);
+                        runtime->phone_nav_paused.store(true, std::memory_order_release);
+                    }
                 }
             }
             return VISE_OK;
@@ -15253,8 +15268,10 @@ vise_status_t VISE_CALL api_phone_overlay_set(
         // phone_nav_hold_mutex, so a launch the script makes meanwhile keeps its hold.
         if (token != 0u) {
             std::lock_guard<std::mutex> hold(runtime->phone_nav_hold_mutex);
-            if (token == runtime->phone_nav_paused_app.load(std::memory_order_acquire))
+            if (token == runtime->phone_nav_paused_app.load(std::memory_order_acquire)) {
                 runtime->phone_nav_paused.store(false, std::memory_order_release);
+                runtime->phone_nav_paused_timed_out.store(false, std::memory_order_release);
+            }
         }
         return VISE_OK;
     }
@@ -15269,8 +15286,10 @@ vise_status_t VISE_CALL api_phone_overlay_set(
     // its own screen sends no focus event when it closes. A launch made while
     // the screen was up (an app it opened) keeps its hold.
     std::lock_guard<std::mutex> hold(runtime->phone_nav_hold_mutex);
-    if (runtime->phone_nav_hold_serial.load(std::memory_order_acquire) == claimed_at)
+    if (runtime->phone_nav_hold_serial.load(std::memory_order_acquire) == claimed_at) {
         runtime->phone_nav_paused.store(false, std::memory_order_release);
+        runtime->phone_nav_paused_timed_out.store(false, std::memory_order_release);
+    }
     return VISE_OK;
 }
 
@@ -22842,6 +22861,7 @@ void game_ui_set_phone_ready(GameUiRuntime& runtime, bool hooks_installed) noexc
     runtime.phone_grid_offset_locked.store(false, std::memory_order_release);
     runtime.phone_nav_paused_since_ms.store(0u, std::memory_order_release);
     runtime.phone_nav_paused_accepted.store(false, std::memory_order_release);
+    runtime.phone_nav_paused_timed_out.store(false, std::memory_order_release);
     runtime.phone_nav_arm_focus.store(false, std::memory_order_release);
     phone_labels_forget();
     runtime.phone_contacts_obj.store(0u, std::memory_order_release);
@@ -27805,6 +27825,7 @@ bool init_game_ui(
     runtime.phone_grid_offset_locked.store(false, std::memory_order_release);
     runtime.phone_nav_paused_since_ms.store(0u, std::memory_order_release);
     runtime.phone_nav_paused_accepted.store(false, std::memory_order_release);
+    runtime.phone_nav_paused_timed_out.store(false, std::memory_order_release);
     runtime.phone_nav_arm_focus.store(false, std::memory_order_release);
     phone_labels_forget();
     runtime.phone_contacts_obj.store(0u, std::memory_order_release);

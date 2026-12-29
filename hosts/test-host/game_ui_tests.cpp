@@ -14729,7 +14729,8 @@ bool test_phone_reminder_clear_and_focus_recovery()
     CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
     CHECK(!runtime.phone_nav_paused.load());
 
-    // Unaccepted/dropped launch (never polled, no overlay) auto-expires after 1.5s.
+    // Unaccepted/dropped launch (never polled, no overlay) auto-expires after 1.5s,
+    // and a late phone_app_poll on the same home restores the hold until release.
     CHECK(api->phone_open_app(api->ctx, app_id, nullptr) == VISE_OK);
     CHECK(runtime.phone_nav_paused.load());
     const uint64_t dropped_since = runtime.phone_nav_paused_since_ms.load();
@@ -14737,6 +14738,12 @@ bool test_phone_reminder_clear_and_focus_recovery()
     game_ui_game_thread_tick(runtime);
     CHECK(!runtime.phone_nav_paused.load());
     CHECK(api->phone_app_poll(api->ctx, app_id, &opened) == VISE_OK && opened == app_id);
+    CHECK(runtime.phone_nav_paused.load());
+    runtime.phone_nav_paused_since_ms.store(dropped_since - 10000u, std::memory_order_release);
+    game_ui_game_thread_tick(runtime);
+    CHECK(runtime.phone_nav_paused.load());
+    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
+    CHECK(!runtime.phone_nav_paused.load());
 
     game_ui_set_phone_key_source(nullptr);
     game_ui_phone_event_original().store(nullptr);

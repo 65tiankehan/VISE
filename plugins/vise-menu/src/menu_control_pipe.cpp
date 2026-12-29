@@ -39,6 +39,16 @@ namespace {
     }
 }
 
+[[nodiscard]] bool has_submenu_bind_target(const MenuRow& row) noexcept {
+    return row.kind == RowKind::Submenu &&
+           !row.bind_target_row_id.empty() &&
+           is_valid_row_id(row.bind_target_row_id);
+}
+
+[[nodiscard]] bool is_row_bindable(const MenuRow& row, bool page_bindable) noexcept {
+    return page_bindable && (is_row_kind_bindable(row.kind) || has_submenu_bind_target(row));
+}
+
 [[nodiscard]] ControlPipeRowEntry make_row_entry(
     const MenuRow& row,
     std::string_view page_id,
@@ -49,7 +59,7 @@ namespace {
     entry.page = std::string(page_id);
     entry.label = row.label;
     entry.kind = row_kind_token(row.kind);
-    entry.bindable = page_bindable && is_row_kind_bindable(row.kind);
+    entry.bindable = is_row_bindable(row, page_bindable);
 
     switch (row.kind) {
         case RowKind::Toggle:
@@ -85,6 +95,10 @@ namespace {
 
     if (const auto it = bind_map.find(row.id); it != bind_map.end()) {
         entry.hotkey = it->second;
+    } else if (has_submenu_bind_target(row)) {
+        if (const auto it2 = bind_map.find(row.bind_target_row_id); it2 != bind_map.end()) {
+            entry.hotkey = it2->second;
+        }
     }
     return entry;
 }
@@ -339,7 +353,7 @@ std::string execute_control_pipe_request(const ControlPipeRequest& req,
                     if (r.kind == RowKind::SectionHeader || r.id.empty()) {
                         continue;
                     }
-                    const bool row_bindable = pg->bindable && is_row_kind_bindable(r.kind);
+                    const bool row_bindable = is_row_bindable(r, pg->bindable);
                     if (req.bindable_only && !row_bindable) {
                         continue;
                     }

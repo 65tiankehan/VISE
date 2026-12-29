@@ -924,6 +924,10 @@ struct GameUiRuntime {
     // or for stock/clone launches handled directly by the game); accepted holds
     // stay active until focus changes or overlay_set(id, false).
     std::atomic<bool> phone_nav_paused_accepted{false};
+    // True only when phone_nav_paused was cleared by the unaccepted-launch
+    // timeout (rather than focus change, explicit release, or a new home), so
+    // a late phone_app_poll on the same home can restore the hold.
+    std::atomic<bool> phone_nav_paused_timed_out{false};
     // Set by flush_phone_apps when a grid fill finishes with no focused tile,
     // consumed by phone_nav_tick on the game thread to arm focus_wait.
     std::atomic<bool> phone_nav_arm_focus{false};
