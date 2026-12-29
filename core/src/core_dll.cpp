@@ -12,6 +12,7 @@
 #include <vise/code_locator.hpp>
 #include <vise/core_runtime.h>
 #include <vise/external_hud.hpp>
+#include <vise/external_hud_images.hpp>
 #include <vise/fault_guard.hpp>
 #include <vise/game_backdrop.hpp>
 #include <vise/game_ui_runtime.hpp>
@@ -9983,9 +9984,7 @@ private:
                 };
                 HMODULE native_module = nullptr;
                 if (title_1021) {
-                    for (const auto* name : {L"darner_native.dll", L"hustler_game.dll",
-                                             L"cointosser_native.dll", L"larpsandwich_native.dll",
-                                             L"tequila_native.dll"}) {
+                    for (const auto* name : vise::core::save_blob_native_modules) {
                         native_module = GetModuleHandleW(name);
                         if (native_module)
                             break;
@@ -10889,6 +10888,14 @@ private:
                 if (count_ok && change_ok) {
                     g_game_ui.game.settings_value_change = reinterpret_cast<void (*)(void*, void*)>(
                         change_trampoline.load(std::memory_order_acquire));
+                    g_game_ui.settings_tab.store(config.settings_tab, std::memory_order_release);
+                    if (config.settings_tab != 0x8CB118F1u) {
+                        char line[96]{};
+                        std::snprintf(line, sizeof(line),
+                                      "game ui settings rows: section goes on Settings tab 0x%08X (vise.ini settings_tab)",
+                                      static_cast<unsigned>(config.settings_tab));
+                        log(VISE_LOG_INFO, line);
+                    }
                     vise::core::game_ui_set_settings_ready(g_game_ui, true);
                     log(VISE_LOG_INFO, "game ui settings rows: ready (two detours installed)");
                 } else {
@@ -12961,19 +12968,17 @@ private:
                                 return true;
                             if (vh_stats.overlay_commands > 0u || vh_stats.active_notifications > 0u)
                                 return true;
-                            // Keep ViceHook's viewport size and raster HUD timestamp fresh (<1s
-                            // fallback threshold) without running ImGui on every idle Present.
-                            const uint32_t resizes = ctx->overlay
-                                ? ctx->overlay->stats().resize_count
-                                : 0u;
-                            const uint64_t now_ms = GetTickCount64();
-                            const uint64_t last_ms =
-                                ctx->last_vh_heartbeat_ms.load(std::memory_order_relaxed);
-                            if (last_ms == 0u || now_ms - last_ms >= 400u ||
-                                resizes != ctx->last_vh_resize_count.load(std::memory_order_relaxed)) {
-                                ctx->last_vh_heartbeat_ms.store(now_ms, std::memory_order_relaxed);
-                                ctx->last_vh_resize_count.store(resizes, std::memory_order_relaxed);
-                                return true;
+                            // Idle ViceHook still needs a current viewport, but that is a client
+                            // rect publish — not an ImGui frame and not the Luau runtime lock.
+                            HWND hwnd = ctx->overlay != nullptr ? ctx->overlay->window() : nullptr;
+                            if (hwnd == nullptr || !IsWindow(hwnd))
+                                hwnd = GetForegroundWindow();
+                            RECT client{};
+                            if (hwnd != nullptr && GetClientRect(hwnd, &client)) {
+                                const float vw = static_cast<float>(client.right - client.left);
+                                const float vh = static_cast<float>(client.bottom - client.top);
+                                if (vw >= 1.0f && vh >= 1.0f)
+                                    vise::core::external_hud_buffer().set_viewport_size(vw, vh);
                             }
                         }
                         return false;
@@ -13801,6 +13806,11 @@ VISE_CORE_API void VISE_CALL vise_core_set_menu_open(int32_t open)
     std::lock_guard<std::mutex> lk(g_active_core_mutex);
     if (g_active_core != nullptr)
         g_active_core->set_menu_open(is_open);
+}
+
+VISE_CORE_API int VISE_CALL vise_core_read_external_hud_image_v1(vise_external_hud_image_v1_t* image)
+{
+    return vise::core::external_hud_read_image(image);
 }
 
 VISE_CORE_API int VISE_CALL vise_core_poll_external_hud_v1(vise_external_hud_poll_v1_t* io_poll)

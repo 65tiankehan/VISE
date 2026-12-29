@@ -6,6 +6,7 @@
 #include "pool_match.hpp"
 #include "residency.hpp"
 #include "runner_files.hpp"
+#include "native_file_bridge.hpp"
 #include "start_gate.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -116,6 +117,16 @@ std::vector<std::unique_ptr<FilePool>> g_file_pools;
 // Those of an earlier start() that a thread of the runner was still reading: kept.
 std::vector<std::unique_ptr<FilePool>> g_file_pools_in_use;
 std::atomic<bool> g_by_files{false};
+const NativeFileBridge* g_native_bridge = nullptr;
+
+bool file_hooks_idle() noexcept {
+    return g_native_bridge ? g_native_bridge->idle() : runner_files::idle();
+}
+
+void remove_file_hooks() noexcept {
+    if (g_native_bridge) g_native_bridge->remove();
+    else runner_files::remove();
+}
 std::uintptr_t g_game = 0;
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_early_active{false};
@@ -208,12 +219,7 @@ std::uint64_t word_at(const void* p) {
 // ---- GTA VI 1.0.2.1 texture sets -------------------------------------------------------------
 // A set holds a streaming reference independently of the shader binding.
 // Check the actual entry points in addition to the image identity gate.
-constexpr std::uintptr_t kSetPool = 0x98CC208;
-constexpr std::uintptr_t kNodePool = 0x98CC210;
-constexpr std::uintptr_t kEntryPool = 0x98D26A0;
-constexpr std::uintptr_t kSetQueue = 0x98CC258;
-constexpr std::uintptr_t kSetStorage = 0x98CC2C8;
-constexpr std::uintptr_t kNodeStorage = 0x98CC2D8;
+constexpr std::uintptr_t kSetPool = texture_sets_1021::kSetPool;
 
 std::uint64_t game_word(std::uintptr_t rva) {
     return word_at(reinterpret_cast<const void*>(g_game + rva));
@@ -228,35 +234,22 @@ bool bind_sets() {
         fn = reinterpret_cast<Fn>(g_game + rva);
         return true;
     };
-    const std::uintptr_t find = g_game + 0x4F66960;
+    namespace ts = texture_sets_1021;
+    const std::uintptr_t find = g_game + ts::kFind;
     const auto* code = reinterpret_cast<const std::uint8_t*>(find);
     if (!readable_ptr(code, kFindEntryBytes, true) || !is_find_entry(code)) {
         return false;
     }
     g_sets.find = reinterpret_cast<decltype(g_sets.find)>(find);
-    return bind(g_sets.request, 0x2EAEB0, 0x8348535557565641ull) &&
-           bind(g_sets.loaded, 0x4E3EE00, 0x4804A8D4C1058B48ull) &&
-           bind(g_sets.release, 0x4E3AF50, 0x4C118B20EC834856ull);
+    return bind(g_sets.request, ts::kRequest, ts::kRequestFirst) &&
+           bind(g_sets.loaded, ts::kLoaded, ts::kLoadedFirst) &&
+           bind(g_sets.release, ts::kRelease, ts::kReleaseFirst);
 }
 
-// The set and key-node pools are initialized separately from the texture
-// directory (0x5B13A00). The allocator traps on exhaustion. Leave room for
-// the whole batch before handing it to the game.
 bool can_request(std::size_t count) {
-    const auto available = [](std::uintptr_t rva, std::size_t needed) {
-        const auto pool = game_word(rva);
-        if (pool == 0) {
-            return false;
-        }
-        const auto capacity = word_at(reinterpret_cast<const void*>(pool + 8)) >> 32;
-        const auto used = static_cast<std::uint32_t>(word_at(reinterpret_cast<const void*>(pool + 16)));
-        return capacity >= used + needed;
-    };
-    // Bits 32..47 of the queue's free-list head hold the next slot.
-    return game_word(kSetStorage) && game_word(kNodeStorage) &&
-           game_word(kSetQueue + 8) && game_word(kSetQueue + 0x20) &&
-           ((game_word(kSetQueue) >> 32) & 0xFFFFu) != 0xFFFFu &&
-           available(kSetPool, 1) && available(kNodePool, count) && available(kEntryPool, count);
+    return texture_sets_1021::has_room(g_game, count, [](std::uintptr_t address) {
+        return word_at(reinterpret_cast<const void*>(address));
+    });
 }
 
 bool seh_update_set(BaseMipSet& set, bool release) {
@@ -667,6 +660,14 @@ bool patch_slot(void** slot, void* fn) {
     return ok;
 }
 
+// Another hook can put itself in front of a DirectStorage slot after us and keep
+// calling on to us, so this module stays mapped once a slot points at it.
+void pin_self() noexcept {
+    HMODULE self = nullptr;
+    (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                             reinterpret_cast<LPCWSTR>(&pin_self), &self);
+}
+
 // Larp More Better 0.9.1+ (larp_hal.dll) verifies every HAL IAT slot against its own
 // exports during startup and aborts on any mismatch ("incorrect HAL IAT target for
 // DStorageGetFactory"). Leave the IAT untouched and hook the COM factory directly instead.
@@ -700,6 +701,7 @@ bool hook_queue_vtable_locked(void** qm) {
         g_queue_hooks[count] = {};
         return false;
     }
+    pin_self();
     return true;
 }
 
@@ -763,6 +765,7 @@ std::string hook_factory_object_locked(void* factory, bool probe_queue) {
         }
         g_open_file_slot = &fm[kOpenFileSlot];
     }
+    pin_self();
     g_factory_hooked.store(true, std::memory_order_release);
     return {};
 }
@@ -962,9 +965,10 @@ void remove_ds_hooks() {
             *g_queue_hooks[i].slot == reinterpret_cast<void*>(&ds_enqueue)) {
             patch_slot(g_queue_hooks[i].slot, reinterpret_cast<void*>(g_queue_hooks[i].original));
         }
-        g_queue_hooks[i] = {};
     }
-    g_queue_hook_count.store(0u, std::memory_order_release);
+    // The entries stay. A slot another hook (vise-vfs' byte ranges) took after us still
+    // calls ds_enqueue, which passes on to the original it finds here; so does a call
+    // that loaded ds_enqueue before the restore.
     if (g_open_file_slot != nullptr && readable_ptr(g_open_file_slot, sizeof(void*), false) &&
         *g_open_file_slot == reinterpret_cast<void*>(&ds_open_file)) {
         patch_slot(g_open_file_slot, reinterpret_cast<void*>(g_open_file.load(std::memory_order_acquire)));
@@ -1024,7 +1028,7 @@ void log_runner_line(const char* line) noexcept {
 
 void drop_file_pools() {
     const std::unique_lock lock(g_file_pools_mx);
-    if (!g_file_pools.empty() && !runner_files::idle()) {
+    if (!g_file_pools.empty() && !file_hooks_idle()) {
         for (auto& pool : g_file_pools) {
             g_file_pools_in_use.push_back(std::move(pool));
         }
@@ -1034,6 +1038,16 @@ void drop_file_pools() {
 
 // Whether the runner reads the pools itself and its file calls lead here now.
 bool hook_runner_files() {
+    if (const auto* bridge = find_native_file_bridge()) {
+        if (!bridge->bind(&file_view_of, &log_runner_line)) {
+            log_line("native file bridge could not bind texture views");
+            return false;
+        }
+        g_native_bridge = bridge;
+        g_by_files.store(true, std::memory_order_release);
+        log_line("native file bridge active; early pool opens wait for texture views");
+        return true;
+    }
     const HMODULE runner = runner_files::find_runner();
     if (runner == nullptr) {
         return false;
@@ -1173,7 +1187,7 @@ void worker() {
             return;  // stop() opened the gate: the texture files may still be read in
         }
         if (g_file_pools.empty()) {
-            runner_files::remove();
+            remove_file_hooks();
         }
         return;
     }
@@ -1704,12 +1718,14 @@ void start(const std::filesystem::path& base_dir, const TargetImage& target, boo
         if (!target.available || target.build != "1.0.2.1" ||
             target.image_size < kExpectedImageSize || target.timestamp != kExpectedTimestamp ||
             target.base == 0 || !has_any_dgtex_candidate(base_dir)) {
+            if (const auto* bridge = find_native_file_bridge()) (void)bridge->bind(nullptr, nullptr);
             return;  // Let vise_plugin_init run normal standby/diagnostics logging.
         }
         std::string tried;
         const auto game_root = vise::launcher::find_game_root(
             base_dir, exe_path().parent_path(), has_game_data, tried);
         if (!has_game_data(game_root)) {
+            if (const auto* bridge = find_native_file_bridge()) (void)bridge->bind(nullptr, nullptr);
             return;  // Let vise_plugin_init report the missing game folder cleanly.
         }
         g_ready.close();
@@ -1780,12 +1796,14 @@ void start(const std::filesystem::path& base_dir, const TargetImage& target, boo
     }
     log_line(std::string("vise-textures 0.1.0 loaded (GTA VI 1.0.2.1 / VISE)"));
     if (!target.available) {
+        if (const auto* bridge = find_native_file_bridge()) (void)bridge->bind(nullptr, nullptr);
         log_line("no matched game image from VISE; standby (nothing hooked)");
         return;
     }
     // Empty installs never inspect game data, touch DirectStorage, or launch a worker.
     const auto paths = find_dgtex(base_dir);
     if (paths.empty()) {
+        if (const auto* bridge = find_native_file_bridge()) (void)bridge->bind(nullptr, nullptr);
         return;
     }
     if (target.build != "1.0.2.1" || target.image_size < kExpectedImageSize ||
@@ -1821,7 +1839,7 @@ void start(const std::filesystem::path& base_dir, const TargetImage& target, boo
         if (!g_pools.empty() || !g_file_pools.empty()) {
             start_worker();  // The files could not be opened for the first look, but could be read now
         } else {
-            runner_files::remove();
+            remove_file_hooks();
         }
     }
 }
@@ -1909,7 +1927,7 @@ void stop() {
         });
         g_set_owner = 0;
     }
-    runner_files::remove();
+    remove_file_hooks();
     g_by_files.store(false, std::memory_order_release);
     remove_ds_hooks();
     // Wait briefly for any game thread already inside a DirectStorage detour to exit cleanly.
