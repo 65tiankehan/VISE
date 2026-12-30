@@ -1393,7 +1393,7 @@ function Assert-BundleChecksums {
         if ($rel -ieq 'SHA256SUMS.txt') { continue }
         if ($expected.ContainsKey($rel)) {
             if ((Get-FileSha256Lower -LiteralPath $file.FullName) -ine $expected[$rel]) {
-                throw "SHA256SUMS.txt mismatch for $rel"
+                throw "SHA256SUMS.txt mismatch for $rel. Extract the VISE ZIP into a fresh empty folder (not over an older bundle or runner folder) and re-run Install-VISE.cmd."
             }
             $expected.Remove($rel)
         } elseif ($rel -match '^(xinput1_4\.dll$|vise_core\.dll$|ViceHook\.dll$|vise\.ini$|vise-bundle\.json$|(profiles|plugins|scripts|mods|tools)/)') {
