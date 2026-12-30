@@ -49,7 +49,8 @@ using SaveBlobLog = void (*)(bool warn, const char* line);
 // still undergo the normal executable-owner checks before anything is patched.
 inline constexpr std::array save_blob_native_modules{
     L"darner_native.dll", L"hustler_game.dll", L"cointosser_native.dll",
-    L"larpsandwich_native.dll", L"tequila_native.dll", L"suspect_native.dll"};
+    L"larpsandwich_native.dll", L"tequila_native.dll", L"suspect_native.dll",
+    L"clancy_native.dll"};
 
 inline constexpr std::size_t save_blob_max_bytes = 4096u;
 inline constexpr std::size_t save_blob_max_names = 16u;

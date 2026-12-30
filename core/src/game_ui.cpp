@@ -9,6 +9,7 @@
 #include <vise/inline_hook.hpp>
 #include <vise/map_shapes.hpp>
 #include <vise/overlay_asset_validation.hpp>
+#include <vise/pattern_scanner.hpp>
 #include <vise/save_blob.hpp>
 #include <vise/script_memory_cache.hpp>
 #include <vise/sony_pad.hpp>
@@ -47,6 +48,11 @@
 #endif
 
 namespace vise::core {
+
+// Defined in code_locator.cpp. Clancy's spin-fix detour at a verified entry.
+bool clancy_spin_detour_matches(const void* entry, std::size_t readable,
+                                const Pattern& expect) noexcept;
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -20798,6 +20804,23 @@ bool symbol_native_relay_matches(const SymbolSpec& spec, const void* entry) noex
            pattern_matches(static_cast<const uint8_t*>(entry) + 5u, cursor);
 }
 
+// Clancy 3.1.4 CLANCY_SPIN_FIX hooks only the scripts' lock (RVA 0x4B40).
+// phone.lock, hud.lock, txd.lock and radio.lock share that entry. A jump into
+// clancy_native.dll or clancy-game.exe is the same function when the bytes
+// after the patch still match.
+bool symbol_clancy_spin_matches(const SymbolSpec& spec, const void* entry) noexcept
+{
+    if (spec.rva != hud_lock_rva || entry == nullptr)
+        return false;
+    const std::size_t length = pattern_length(spec.pattern);
+    if (length == 0u || length > max_pattern_bytes)
+        return false;
+    const PatternParseResult parsed = parse_pattern(spec.pattern);
+    if (parsed.error != PatternError::none || parsed.pattern.length != length)
+        return false;
+    return clancy_spin_detour_matches(entry, length, parsed.pattern);
+}
+
 bool verify_symbols(
     const SymbolSpec* specs,
     std::size_t count,
@@ -20823,6 +20846,7 @@ bool verify_symbols(
         if (length == 0u || length > 96u || end > image_size ||
             (!pattern_matches(entry, spec.pattern) && !symbol_lmb_relay_matches(spec, entry) &&
              !symbol_native_relay_matches(spec, entry) &&
+             !symbol_clancy_spin_matches(spec, entry) &&
              !(cooperative && static_cast<uint64_t>(spec.rva) + GameUiHook::signature_size <= image_size &&
                GameUiHook::matches(entry, spec.rva)))) {
             if (diagnostics && diagnostics->log) {

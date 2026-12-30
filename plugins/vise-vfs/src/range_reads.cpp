@@ -316,9 +316,10 @@ void restore(const Import& import, void* function) noexcept {
 }
 
 // The title image, then the runners that read title files with file code of their own.
-constexpr std::size_t kModules = 3u;
+constexpr std::size_t kModules = 4u;
 constexpr std::array<const wchar_t*, kModules> kRunnerModules = {nullptr, L"hustler_game.dll",
-                                                                 L"tequila_native.dll"};
+                                                                 L"tequila_native.dll",
+                                                                 L"clancy_native.dll"};
 
 struct ModuleHooks {
     HMODULE module = nullptr;
@@ -1151,7 +1152,9 @@ std::string install_file_hooks(std::uintptr_t title_base) {
     add(kRunnerModules[0], install_module<0>());
     add(kRunnerModules[1], install_module<1>());
     add(kRunnerModules[2], install_module<2>());
-    g_file_hooks.store(g_modules[0].installed || g_modules[1].installed || g_modules[2].installed,
+    add(kRunnerModules[3], install_module<3>());
+    g_file_hooks.store(g_modules[0].installed || g_modules[1].installed || g_modules[2].installed ||
+                           g_modules[3].installed,
                        std::memory_order_release);
     return result;
 #else
@@ -1216,6 +1219,7 @@ bool remove() noexcept {
         remove_module<0>();
         remove_module<1>();
         remove_module<2>();
+        remove_module<3>();
         g_file_hooks.store(false, std::memory_order_release);
     }
     {
