@@ -685,7 +685,26 @@
     prevButtons: {},
     navDir: null,
     navNextAt: 0,
+    windowFocused: typeof document !== "undefined" ? !document.hidden && document.hasFocus() : true,
+    focusGraceUntil: 0,
   };
+
+  function setWindowFocused(focused) {
+    const next = Boolean(focused);
+    if (next && !gpState.windowFocused) {
+      gpState.focusGraceUntil = performance.now() + 250;
+    }
+    gpState.windowFocused = next;
+    if (!next) {
+      gpState.navDir = null;
+      gpState.navNextAt = 0;
+    }
+  }
+  window.addEventListener("blur", () => setWindowFocused(false));
+  window.addEventListener("focus", () => setWindowFocused(true));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) setWindowFocused(false);
+  });
 
   function detectControllerKind(gp) {
     const id = String((gp && gp.id) || "").toLowerCase();
@@ -707,10 +726,11 @@
 
     const gp = pads[0];
     // Ignore controller input while VISE Manager is unfocused/minimized (e.g. while playing GTA VI).
-    if (document.hidden || !document.hasFocus()) {
+    if (document.hidden || !gpState.windowFocused || !document.hasFocus() || now < gpState.focusGraceUntil) {
       for (let i = 0; i < gp.buttons.length; i++) {
         gpState.prevButtons[i] = Boolean(gp.buttons[i] && gp.buttons[i].pressed);
       }
+      gpState.navDir = null;
       gpState.rafId = requestAnimationFrame(pollGamepads);
       return;
     }
@@ -3755,6 +3775,11 @@
       const p = ev && ev.payload;
       if (p && p.event) window.__viseEvent(p.event, p.payload);
     });
+    await evApi.listen("vise-window-focus", (ev) => {
+      setWindowFocused(Boolean(ev && ev.payload));
+    });
+    await evApi.listen("tauri://blur", () => setWindowFocused(false));
+    await evApi.listen("tauri://focus", () => setWindowFocused(true));
     await evApi.listen("tauri://drag-enter", () => {
       const act = activeRunner();
       if (act) {
