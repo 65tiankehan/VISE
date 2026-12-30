@@ -672,6 +672,20 @@ $items.Add([PSCustomObject]@{
     IsPeX64    = $false
 })
 
+$items.Add([PSCustomObject]@{
+    RelPath    = 'licenses/s21carloader.txt'
+    SourcePath = Join-Path $RepoRoot 'docs/licenses/s21carloader.txt'
+    Bytes      = $null
+    IsPeX64    = $false
+})
+
+$items.Add([PSCustomObject]@{
+    RelPath    = 'licenses/vicerpf-core.txt'
+    SourcePath = Join-Path $RepoRoot 'docs/licenses/vicerpf-core.txt'
+    Bytes      = $null
+    IsPeX64    = $false
+})
+
 if ($includeLuauBool) {
     $luauLicenseCandidates = @(
         (Join-Path $BuildRoot '_deps/vise_luau-src/LICENSE.txt'),
@@ -731,7 +745,7 @@ $preservedUserFiles = @(
 $features = @('packages')
 # What vise-vfs reads from a package: only when the bundle ships it.
 if ($items | Where-Object { $_.RelPath -ieq 'plugins/vise-vfs.asi' }) {
-    $features += @('byte_ranges', 'addon_by_key', 'needs')
+    $features += @('byte_ranges', 'addon_by_key', 'needs', 'table_merge')
 }
 $bundledPluginsJson = if ($bundledPlugins.Count -gt 0) {
     '[' + (($bundledPlugins | ForEach-Object { '"' + $_ + '"' }) -join ', ') + ']'
