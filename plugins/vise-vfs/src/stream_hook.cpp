@@ -158,6 +158,7 @@ struct StreamHookState {
     uintptr_t game_base = 0u;
     uint8_t* patch_addr = nullptr;
     std::array<uint8_t, kStreamJumpSize> jump{};
+    std::array<uint8_t, kStreamJumpSize> restore{};
     std::atomic<void*> trampoline{nullptr};
     GetCollectionFn fn_get_collection = nullptr;
     GetStreamingModuleFn fn_get_module = nullptr;
@@ -358,20 +359,29 @@ struct StreamTrampoline {
 };
 static_assert(offsetof(StreamTrampoline, unwind) % 4u == 0u);
 
-bool prepare_trampoline(StreamTrampoline& code, uintptr_t target, uintptr_t detour) noexcept {
+bool prepare_trampoline(StreamTrampoline& code, uintptr_t target, uintptr_t detour,
+                        uintptr_t chain_to) noexcept {
     code.function.BeginAddress = offsetof(StreamTrampoline, original);
     constexpr std::array<uint8_t, 3u> jump_r11{0x41u, 0xFFu, 0xE3u};
     constexpr std::array<uint8_t, 2u> move_r11{0x49u, 0xBBu};
     constexpr std::size_t resume_size = move_r11.size() + sizeof(uintptr_t) + jump_r11.size();
-    code.function.EndAddress = code.function.BeginAddress + kMovedPrologueSize + resume_size;
+    // Tequila already executes the stolen 6 bytes and jumps back to +6, so the
+    // chained trampoline must not replay them.
+    const bool chained = chain_to != 0u;
+    const std::size_t stolen = chained ? 0u : kMovedPrologueSize;
+    code.function.EndAddress = code.function.BeginAddress + stolen + resume_size;
     code.function.UnwindData = offsetof(StreamTrampoline, unwind);
-    // UNWIND_INFO v1, three UWOP_PUSH_NONVOL slots ordered by descending offset.
-    code.unwind = {1u, 6u, 3u, 0u, 6u, 0xD0u, 4u, 0xE0u, 2u, 0xF0u, 0u, 0u};
-    std::memcpy(code.original.data(), kExpectedRegisterPrologue.data(), kMovedPrologueSize);
+    if (chained) {
+        code.unwind = {1u, 0u, 0u, 0u};
+    } else {
+        // UNWIND_INFO v1, three UWOP_PUSH_NONVOL slots ordered by descending offset.
+        code.unwind = {1u, 6u, 3u, 0u, 6u, 0xD0u, 4u, 0xE0u, 2u, 0xF0u, 0u, 0u};
+        std::memcpy(code.original.data(), kExpectedRegisterPrologue.data(), kMovedPrologueSize);
+    }
     // A register jump avoids being interpreted as an epilogue with an already
     // restored stack. R11 is volatile and unused by the overwritten pushes.
-    auto* const resume = code.original.data() + kMovedPrologueSize;
-    const uintptr_t resume_addr = target + kMovedPrologueSize;
+    auto* const resume = code.original.data() + stolen;
+    const uintptr_t resume_addr = chained ? chain_to : target + kMovedPrologueSize;
     std::memcpy(resume, move_r11.data(), move_r11.size());
     std::memcpy(resume + move_r11.size(), &resume_addr, sizeof(resume_addr));
     std::memcpy(resume + move_r11.size() + sizeof(resume_addr), jump_r11.data(), jump_r11.size());
@@ -1289,12 +1299,22 @@ StreamHookInstallResult StreamHook::install(uintptr_t base,
     (void)raw_streamer;
     (void)raw_vtable;
 
-    // Verify exact 16-byte position-independent prologue at RVA 0x0258E220
+    // Verify exact 16-byte position-independent prologue at RVA 0x0258E220.
+    // Tequila 0.8.2 Native may already have replaced the first 6 bytes with
+    // E9 rel32 plus CC (or the original sixth byte) and a stock tail.
     const uintptr_t target_addr = base + kRvaRegisterStreamingFile;
     std::array<uint8_t, 16u> observed_prologue{};
     const bool read_prologue = vise::scarlett::executable_code_at(target_addr) &&
         safe_read_bytes(target_addr, observed_prologue.data(), observed_prologue.size());
-    if (!read_prologue || observed_prologue != kExpectedRegisterPrologue) {
+    const bool stock = read_prologue && observed_prologue == kExpectedRegisterPrologue;
+    std::int32_t chain_disp = 0;
+    const uintptr_t chain_dest = (read_prologue && !stock &&
+        tequila_register_e9(observed_prologue, kExpectedRegisterPrologue, chain_disp))
+        ? tequila_register_e9_target(target_addr, chain_disp) : 0u;
+    const bool chained = chain_dest != 0u &&
+        chain_dest != reinterpret_cast<uintptr_t>(&register_streaming_file_detour) &&
+        vise::scarlett::executable_code_at(chain_dest);
+    if (!stock && !chained) {
         try {
             const auto detail = stream_prologue_mismatch(read_prologue
                 ? std::span<const uint8_t>(observed_prologue) : std::span<const uint8_t>{});
@@ -1329,7 +1349,7 @@ StreamHookInstallResult StreamHook::install(uintptr_t base,
     int32_t displacement = 0;
     if (!hook_memory::rel32(target_addr + kStreamJumpSize,
                             reinterpret_cast<uintptr_t>(code->relay.data()), displacement) ||
-        !prepare_trampoline(*code, target_addr, detour)) {
+        !prepare_trampoline(*code, target_addr, detour, chained ? chain_dest : 0u)) {
         set_detail_msg(out_detail, "could not prepare RegisterStreamingFile trampoline");
         return StreamHookInstallResult::TrampolineAllocFailed;
     }
@@ -1360,9 +1380,11 @@ StreamHookInstallResult StreamHook::install(uintptr_t base,
 
     std::array<uint8_t, kStreamJumpSize> jump{0xE9u};
     std::memcpy(jump.data() + 1u, &displacement, sizeof(displacement));
+    std::array<uint8_t, kStreamJumpSize> restore{};
+    std::memcpy(restore.data(), observed_prologue.data(), restore.size());
     auto* const target = reinterpret_cast<uint8_t*>(target_addr);
     const auto patch = hook_memory::patch_code(
-        target, kExpectedRegisterPrologue, 0u, jump, &g_stream_hook.trampoline, code->original.data());
+        target, observed_prologue, 0u, jump, &g_stream_hook.trampoline, code->original.data());
     if (!patch.committed) {
         if (dep_hook_installed) {
             (void)g_dependency_hook.uninstall();
@@ -1378,6 +1400,7 @@ StreamHookInstallResult StreamHook::install(uintptr_t base,
     g_stream_hook.game_base = base;
     g_stream_hook.patch_addr = target;
     g_stream_hook.jump = jump;
+    g_stream_hook.restore = restore;
     g_stream_hook.fn_get_collection    = addr_to_fn<GetCollectionFn>(base + kRvaGetCollection);
     g_stream_hook.fn_get_module         = addr_to_fn<GetStreamingModuleFn>(base + kRvaGetStreamingModuleByTypeId);
     g_stream_hook.fn_make_str_index     = addr_to_fn<MakeStrIndexFn>(base + kRvaMakeStrIndex);
@@ -1394,7 +1417,9 @@ StreamHookInstallResult StreamHook::install(uintptr_t base,
     g_stream_hook.installed.store(true, std::memory_order_release);
 
     set_detail_msg(out_detail, patch.error != nullptr ? patch.error :
-                   "hooked strPackfileManager::RegisterStreamingFile (RVA 0x0258E220)");
+                   chained
+                       ? "hooked strPackfileManager::RegisterStreamingFile (RVA 0x0258E220); chained over existing E9 detour"
+                       : "hooked strPackfileManager::RegisterStreamingFile (RVA 0x0258E220)");
     return StreamHookInstallResult::Installed;
 #endif
 }
@@ -1667,8 +1692,7 @@ bool StreamHook::uninstall() noexcept {
     const bool raw_restored = restore_raw_hash64_slot();
     if (g_stream_hook.patch_addr != nullptr) {
         const auto result = hook_memory::patch_code(
-            g_stream_hook.patch_addr, g_stream_hook.jump, 0u,
-            std::span(kExpectedRegisterPrologue).first<kStreamJumpSize>());
+            g_stream_hook.patch_addr, g_stream_hook.jump, 0u, g_stream_hook.restore);
         if (result.committed) {
             g_stream_hook.patch_addr = nullptr;
         }

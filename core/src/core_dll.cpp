@@ -6240,6 +6240,40 @@ std::optional<uint32_t> read_game_frame_count() noexcept
 
 thread_local bool g_in_story_tick = false;
 
+// SEH stays in a function with no unwindable locals so /W4 stays clean.
+// An access violation in the title script-list walk (Tequila Native, where
+// LARP_SCRIPT_GUARD is absent) is logged once and returned from safely.
+#if defined(_MSC_VER)
+bool script_interp_call(Gta6ScriptInterpFn orig, void* script_thread) noexcept
+{
+    __try {
+        orig(script_thread);
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION
+                    ? EXCEPTION_EXECUTE_HANDLER
+                    : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
+#endif
+
+void call_script_interp(Gta6ScriptInterpFn orig, void* script_thread) noexcept
+{
+    if (orig == nullptr)
+        return;
+#if defined(_MSC_VER)
+    if (script_interp_call(orig, script_thread))
+        return;
+    static std::atomic<bool> logged{false};
+    if (logged.exchange(true, std::memory_order_relaxed))
+        return;
+    log_runtime_message(VISE_LOG_WARN,
+        "script tick: access violation in the title script-list walk; returned safely");
+#else
+    orig(script_thread);
+#endif
+}
+
 void script_tick_detour(void* script_thread)
 {
     g_script_bridge.hook_entries.fetch_add(1u, std::memory_order_relaxed);
@@ -6249,8 +6283,7 @@ void script_tick_detour(void* script_thread)
     // dispatching on a different game script. VM calls can reenter this hook.
     thread_local bool in_vise_tick = false;
     if (g_in_story_tick) {
-        if (orig)
-            orig(script_thread);
+        call_script_interp(orig, script_thread);
         return;
     }
     if (!in_vise_tick && g_script_bridge.active.load(std::memory_order_acquire)) {
@@ -6493,8 +6526,7 @@ void script_tick_detour(void* script_thread)
         }
     }
 
-    if (orig)
-        orig(script_thread);
+    call_script_interp(orig, script_thread);
 }
 
 std::string path_to_utf8(const std::filesystem::path& path)
@@ -12122,7 +12154,10 @@ private:
                         "script-thread inline hook installed at " +
                             format_hex_u64(matched_base + hook_cfg.rva) +
                             " (rva=" + format_hex_u32(hook_cfg.rva) +
-                            ", patch_len=" + std::to_string(hook_cfg.patch_len) + ")");
+                            ", patch_len=" + std::to_string(hook_cfg.patch_len) +
+                            (hook_error == "chained over existing E9 detour"
+                                 ? "; chained over existing E9 detour)"
+                                 : ")"));
                 } else {
                     g_script_bridge.ped_spawn = nullptr;
                     g_script_bridge.object_spawn = nullptr;

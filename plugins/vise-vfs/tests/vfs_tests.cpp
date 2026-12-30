@@ -4861,6 +4861,54 @@ void test_issue_500_addon_map_types_and_g_drive_routing() {
     }
 }
 
+void test_tequila_register_e9() {
+    constexpr std::array<std::uint8_t, 16> expected{
+        0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+        0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48};
+    std::array<std::uint8_t, 16> observed{};
+    observed[0] = 0xE9;
+    const std::array<std::uint8_t, 4> rel32{0xDB, 0x1D, 0x3B, 0xFD};
+    std::memcpy(observed.data() + 1, rel32.data(), rel32.size());
+    observed[5] = 0xCC;
+    std::memcpy(observed.data() + 6, expected.data() + 6, 10u);
+
+    std::int32_t displacement = 0;
+    check(vise_vfs::tequila_register_e9(observed, expected, displacement),
+          "E9 CC plus the stock tail is a Tequila register detour");
+    std::int32_t raw = 0;
+    std::memcpy(&raw, observed.data() + 1, sizeof(raw));
+    check(displacement == raw && displacement < 0,
+          "logged E9 DB 1D 3B FD decodes as a negative rel32");
+
+    constexpr std::uintptr_t site = 0x140000000ull;
+    const auto dest = vise_vfs::tequila_register_e9_target(site, displacement);
+    const auto expect_dest = static_cast<std::uintptr_t>(
+        static_cast<std::int64_t>(site + 5u) + static_cast<std::int64_t>(displacement));
+    check(dest == expect_dest && (dest < site || dest >= site + 6u),
+          "decoded target is site+5+rel32 and outside the stolen 6 bytes");
+    check(vise_vfs::tequila_register_e9_target(site, -5) == 0u,
+          "a rel32 into the jump itself is rejected");
+    check(vise_vfs::tequila_register_e9_target(site, 0) == 0u,
+          "a rel32 onto the sixth stolen byte is rejected");
+    check(vise_vfs::tequila_register_e9_target(site, 1) == site + 6u,
+          "a rel32 just past the stolen window is kept");
+
+    auto flipped = observed;
+    flipped[6] ^= 0xFFu;
+    std::int32_t ignored = 0;
+    check(!vise_vfs::tequila_register_e9(flipped, expected, ignored),
+          "a flipped tail byte is not a Tequila detour");
+    auto bad_pad = observed;
+    bad_pad[5] = 0x90;
+    check(!vise_vfs::tequila_register_e9(bad_pad, expected, ignored),
+          "byte 5 must be CC or the stock sixth byte");
+    auto stock_pad = observed;
+    stock_pad[5] = expected[5];
+    check(expected[5] == 0x55u, "stock sixth byte of the register prologue is push rbp's opcode");
+    check(vise_vfs::tequila_register_e9(stock_pad, expected, ignored) && ignored == displacement,
+          "the original sixth byte is accepted in place of CC");
+}
+
 #if defined(_WIN32)
 void test_current_process_module_enum() {
     constexpr std::size_t kStackModules = 1024u;
@@ -4896,6 +4944,7 @@ int main() {
         check(vise_vfs::stream_prologue_mismatch({}).ends_with("observed=unreadable"),
               "unreadable code is not reported as zero bytes");
     }
+    test_tequila_register_e9();
     test_phase2_probe();
     test_provider_session();
     test_path_normalization();
