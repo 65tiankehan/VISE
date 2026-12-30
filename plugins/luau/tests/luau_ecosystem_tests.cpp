@@ -11160,10 +11160,10 @@ bool ui_kit_tests()
         CHECK(keys.core.dispatch(0.016) == VISE_OK);
         CHECK(std::count(keys.logs.infos.begin(), keys.logs.infos.end(), "HUB_OPEN") == 1);
         CHECK(set_key(vise::view("F9"), 0) == VISE_OK);
-        CHECK(set_pad(vise::view("LB"), 1) == VISE_OK);
+        CHECK(set_pad(vise::view("RB"), 1) == VISE_OK);
         CHECK(keys.core.dispatch(0.016) == VISE_OK);
         CHECK(!has_info(keys.logs, "HUB_CLOSED"));
-        CHECK(set_pad(vise::view("RB"), 1) == VISE_OK);
+        CHECK(set_pad(vise::view("DPAD_DOWN"), 1) == VISE_OK);
         CHECK(keys.core.dispatch(0.016) == VISE_OK);
         CHECK(has_info(keys.logs, "HUB_CLOSED"));
         CHECK(set_pad(vise::view(std::string_view{}), 0) == VISE_OK);
@@ -11194,7 +11194,7 @@ bool ui_kit_tests()
     // itself is two adjacent literals for the same reason.
     static const char* const ui_kit_script = R"(
         local UI = require("ui_kit")
-        assert(UI.mods_key == "F7" and UI.mods_pad[1] == "LB" and UI.mods_pad[2] == "RB")
+        assert(UI.mods_key == "F7" and UI.mods_pad[1] == "RB" and UI.mods_pad[2] == "DPAD_DOWN")
         local Draw, Input = UI.draw, UI.input
         Draw.use("record")
         Draw.set_screen(1920, 1080)
