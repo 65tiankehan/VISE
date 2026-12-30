@@ -58,6 +58,7 @@ void put_abs_jmp(uint8_t* dst, std::uintptr_t address) noexcept
 
 constexpr std::size_t abs_jmp_len = 14u;
 
+#if defined(_WIN32)
 // Bytes a canonical detour already occupies at a target. A caller that still
 // has the unpatched prologue is checked only past this prefix: 5 for E9, 14
 // for FF 25 00 00 00 00. Anything else, including a short jump, is ordinary code.
@@ -70,6 +71,7 @@ std::size_t installed_detour_prefix(std::span<const uint8_t> code) noexcept
         return abs_jmp_len;
     return 0u;
 }
+#endif
 
 } // namespace
 
