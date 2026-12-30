@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Black screen on Darner Native with `.dgtex` files installed (`plugins/vise-textures`, #630):** the plugin looked the proxy up by the name `xinput1_4.dll` and could get Windows' copy, which Darner loads first. It never bound its texture views, so every `.ttpf` open waited 30 seconds.
 
+### Fixed
+
+- **Byte ranges on runners with a virtual game drive (`plugins/vise-vfs/`):** when the title opens a file on a drive only it can see (`G:\data.rpf`), the stock bytes are read from the game folder, so its ranges are served, and ranges are now served to zlib-compressed DirectStorage reads too.
+
 ## [1.2.1] - 2026-12-29
 
 [Full release notes](docs/releases/v1.2.1.md)
