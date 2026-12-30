@@ -1760,7 +1760,13 @@ bool test_picture_insertion()
 
     CHECK(api->picture_release(api->ctx, key) == VISE_OK);
     CHECK(g_fake.remove_calls == 1);
+    CHECK(g_fake.dict_dtor_calls == 0);
+    for (uint32_t frame = 1u; frame <= GameUiRuntime::picture_retirement_frames; ++frame) {
+        sprite_budget_roll(frame);
+        game_ui_game_thread_tick(runtime);
+    }
     CHECK(g_fake.dict_dtor_calls == 1);
+    sprite_budget_reset_for_tests();
     CHECK(api->picture_release(api->ctx, key) == VISE_ERR_NOT_FOUND);
 
     g_fake.key_exists = true;
@@ -12026,7 +12032,13 @@ bool test_map_sprites_and_sizing()
     g_fake.refuse_on_create_call = 2;
     CHECK(api->map_sprite_add(api->ctx, &spec, &out) == VISE_ERR_INTERNAL && out == 0u &&
           out_rev == 0u);
-    CHECK(g_fake.register_calls == 1 && g_fake.remove_calls == 1 && g_fake.dict_dtor_calls == 1);
+    CHECK(g_fake.register_calls == 1 && g_fake.remove_calls == 1 && g_fake.dict_dtor_calls == 0);
+    for (uint32_t frame = 1u; frame <= GameUiRuntime::picture_retirement_frames; ++frame) {
+        sprite_budget_roll(frame);
+        game_ui_game_thread_tick(runtime);
+    }
+    CHECK(g_fake.dict_dtor_calls == 1);
+    sprite_budget_reset_for_tests();
     CHECK(runtime.map_sprites_made_count == 0u && runtime.map_sprite_active[0].load() == nullptr);
     g_fake.refuse_on_create_call = 0;
 
