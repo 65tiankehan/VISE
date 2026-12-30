@@ -8,6 +8,7 @@
 #include <vise/save_blob.hpp>
 #include <vise/game_input_pad.hpp>
 #include <vise/game_ui_runtime.hpp>
+#include <vise/sprite_budget.hpp>
 #include <vise/text_messages.hpp>
 #include <vise/jump_hook.hpp>
 #include <vise/inline_hook.hpp>
@@ -1534,12 +1535,30 @@ bool test_picture_rgba()
     CHECK(g_fake.texture_release_calls == 0);
     g_fake.refuse_texture = false;
 
-    for (int frame = 0; frame < 60; ++frame) {
+    // A replace queues the old texture for 30 frames. It is not released now.
+    void* retired_texture = runtime.pictures[0].texture;
+    for (std::size_t frame = 0u; frame < 60u; ++frame) {
         CHECK(rgba("chart", 1, 1, 4) == VISE_OK && key == chart);
         CHECK(g_fake.register_calls == 1 && g_fake.remove_calls == 0);
-        CHECK(g_fake.texture_release_calls == frame + 1);
+        CHECK(g_fake.texture_release_calls == 0);
+        CHECK(runtime.retired_pictures.size() == frame + 1u);
+        const auto& retired = runtime.retired_pictures[frame];
+        CHECK(retired.texture == retired_texture && retired.dictionary == nullptr);
+        CHECK(retired.frames_remaining == GameUiRuntime::picture_retirement_frames);
         CHECK(runtime.pictures[0].height == 1u && runtime.pictures[0].texture == g_fake.dictionary_texture);
+        retired_texture = runtime.pictures[0].texture;
     }
+    for (uint32_t i = 1u; i < GameUiRuntime::picture_retirement_frames; ++i) {
+        sprite_budget_roll(i);
+        game_ui_game_thread_tick(runtime);
+        game_ui_game_thread_tick(runtime); // a second visit in the frame does not age twice
+        CHECK(g_fake.texture_release_calls == 0);
+        CHECK(runtime.retired_pictures.size() == 60u);
+    }
+    sprite_budget_roll(GameUiRuntime::picture_retirement_frames);
+    game_ui_game_thread_tick(runtime);
+    CHECK(g_fake.texture_release_calls == 60 && runtime.retired_pictures.empty());
+    sprite_budget_reset_for_tests();
     g_fake.slot_holders_return = 2;
     CHECK(api->picture_release(api->ctx, chart) == VISE_ERR_UNAVAILABLE);
     g_fake.slot_holders_return = 1;

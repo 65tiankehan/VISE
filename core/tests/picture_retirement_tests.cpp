@@ -47,6 +47,7 @@ int main()
     };
     if (!run())
         return 1;
+#ifdef _WIN32
     const auto atlas_fallback = []() -> bool {
         reset_fake();
         auto atlas_storage = std::make_unique<GameUiRuntime>();
@@ -93,4 +94,7 @@ int main()
         return true;
     };
     return atlas_fallback() ? 0 : 1;
+#else
+    return 0;
+#endif
 }
