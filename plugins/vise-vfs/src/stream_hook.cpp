@@ -369,7 +369,7 @@ bool prepare_trampoline(StreamTrampoline& code, uintptr_t target, uintptr_t deto
     // chained trampoline must not replay them.
     const bool chained = chain_to != 0u;
     const std::size_t stolen = chained ? 0u : kMovedPrologueSize;
-    code.function.EndAddress = code.function.BeginAddress + stolen + resume_size;
+    code.function.EndAddress = static_cast<DWORD>(code.function.BeginAddress + stolen + resume_size);
     code.function.UnwindData = offsetof(StreamTrampoline, unwind);
     if (chained) {
         code.unwind = {1u, 0u, 0u, 0u};
