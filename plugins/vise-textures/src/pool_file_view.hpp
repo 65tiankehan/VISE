@@ -78,6 +78,7 @@ public:
         return {};
     }
 
+    [[nodiscard]] PoolPlan& plan() noexcept { return plan_; }
     [[nodiscard]] const PoolPlan& plan() const noexcept { return plan_; }
     [[nodiscard]] std::uint64_t stock_size() const noexcept { return plan_.file_size; }
     [[nodiscard]] std::uint64_t size() const noexcept { return plan_.file_size + plan_.region.size(); }

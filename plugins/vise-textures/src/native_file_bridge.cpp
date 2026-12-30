@@ -110,8 +110,9 @@ bool has_textures(const std::wstring& directory, unsigned depth = 0) {
         if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
         const std::wstring name(entry.cFileName);
         if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (name != L"." && name != L".." && has_textures(directory + L"\\" + name, depth + 1u))
-                return true;
+            // `.disabled`, `.hidden`, and any other dot directory is inactive, same as the texture scan.
+            if (name.empty() || name.front() == L'.') continue;
+            if (has_textures(directory + L"\\" + name, depth + 1u)) return true;
         } else if (name.size() >= 6u && _wcsicmp(name.c_str() + name.size() - 6u, L".dgtex") == 0) {
             return true;
         }

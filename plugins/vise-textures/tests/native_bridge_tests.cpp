@@ -75,6 +75,11 @@ int main(int argc, char** argv) {
     vise_textures::prepare_native_file_bridge_for_proxy(runner);
     check(vise_native_file_bridge() == nullptr && *slot == original,
           "empty texture installs do not opt out of the native cache or hook file reads");
+    std::filesystem::create_directories(root / "mods" / "textures" / ".disabled");
+    { std::ofstream out(root / "mods" / "textures" / ".disabled" / "foo.dgtex"); out << "fixture"; }
+    vise_textures::prepare_native_file_bridge_for_proxy(runner);
+    check(vise_native_file_bridge() == nullptr && *slot == original,
+          ".disabled/foo.dgtex does not trigger has_textures()");
     { std::ofstream out(root / "mods/textures/nested/test.dgtex"); out << "fixture"; }
     vise_textures::prepare_native_file_bridge_for_proxy(runner);
     const auto* bridge = vise_native_file_bridge();
