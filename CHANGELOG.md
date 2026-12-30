@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Toggles ON by default (`plugins/vise-menu/`):** Secondary (`F7`, `X` / `Square`) on a toggle row makes it ON by default, or removes that again. A toggle that is ON by default is switched on once per game launch. A dot next to the switch marks these toggles, and the description box explains the key. Up to 64 of them are stored under `"startup_toggles"` in `vise-menu-settings.json` and can be removed in Settings. Toggles on the Settings pages, one-time vehicle commands, and toggles that take over the controls (Noclip, Freecam, Pause Game) cannot be ON by default. Rows with a secondary action of their own keep it.
 - **Package capabilities in `vise-bundle.json` (`scripts/package-runner-bundle.ps1`, #626):** the Windows bundle lists `byte_ranges`, `addon_by_key` and `needs` in `features`, so a tool can check what vise-vfs reads from a package instead of comparing versions.
 - **Shared-table merges for add-on vehicles (`plugins/vise-vfs/`, `core/include/vise/mod_package.hpp`, #615):** a package can ship its rows of the tables every vehicle shares in `packages/<id>/tables/tables.json` (`vise.table_merge.v1`: vehicle names for the content list, a register fragment, list parts, `S21DIFF1` diffs of stock entries). `vise-vfs` reads the stock entries from the player's own archives in the game folder (RPF9 tables of contents and entries decrypted with keys and cipher tables found in `game_scarlett_master.exe` at run time, zlib chunks inflated; `src/rpf9.hpp`), merges every active package's rows in `(load_order, id)` order into copies of them, writes them to `mods/.vise_cache/tables/` and serves them through the `0x<entry>.zmt` stream path, at startup and on live Rescan. A diff whose stock entry has another size or FNV-1a is skipped with one log line. The tints list is not served (an untyped `common.rpf` entry). The merges are ported from the builder of s21carloader by S21 (MIT, notice in `docs/licenses/s21carloader.txt`), the archive reading from vicerpf-core 0.2.1 by Ethan Aldrich (MIT, notice in `docs/licenses/vicerpf-core.txt`). `tables/` counts as a game-asset directory for the package caps; `enable_table_merge` turns it off.
 
@@ -20,6 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Byte ranges on runners with a virtual game drive (`plugins/vise-vfs/`):** when the title opens a file on a drive only it can see (`G:\data.rpf`), the stock bytes are read from the game folder, so its ranges are served, and ranges are now served to zlib-compressed DirectStorage reads too.
+
+### Fixed
+
+- **Quick hotkey on `F7` (`plugins/vise-menu/`):** it no longer fires while the menu is open, where `F7` is the secondary action.
 
 ## [1.2.1] - 2026-12-29
 
