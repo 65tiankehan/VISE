@@ -26,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Quick hotkey on `F7` (`plugins/vise-menu/`):** it no longer fires while the menu is open, where `F7` is the secondary action.
 
+### Fixed
+
+- **macOS support: installing a hook no longer hangs under Wine (`core/src/thread_suspend.cpp`):** threads are listed with `NtGetNextThread` instead of repeated Toolhelp snapshots, which can wait for a lock a suspended thread holds, and a thread that has not started yet is not asked for its context.
+
 ## [1.2.1] - 2026-12-29
 
 [Full release notes](docs/releases/v1.2.1.md)
